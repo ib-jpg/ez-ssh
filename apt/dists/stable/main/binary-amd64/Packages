@@ -38,13 +38,13 @@ Package: ez-ssh
 Version: 1.1.1
 Architecture: amd64
 Maintainer: Ibrahim Irsyad <ibrairsyd0406@gmail.com>
-Installed-Size: 4100
+Installed-Size: 4094
 Recommends: openssh-client
 Filename: pool/main/ez-ssh_1.1.1_amd64.deb
-Size: 4197292
-MD5sum: ee6be0c785a3db8e7047888b04a35348
-SHA1: d1f5354b2f1210f6585385b9b6e0d2d2520d69c3
-SHA256: f2f60249400bbdf05a712632d635a31be17879f1c9cc16bd070b044981962e64
+Size: 4190632
+MD5sum: 7ccdbf4f63fc2916b5175f65101323b6
+SHA1: e19a9afb12ec160332a7562ed89090d133df0728
+SHA256: 059106f688d21f720ab7406eb212770a01e38bce392f0ed42208c0fb97dad6e7
 Section: net
 Priority: optional
 Homepage: https://github.com/ib-jpg/ez-ssh
