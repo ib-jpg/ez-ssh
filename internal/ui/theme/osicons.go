@@ -55,3 +55,24 @@ func OSIndex(key string) int {
 	}
 	return 0
 }
+
+// refreshOSColors updates OS icon colors to match the active theme palette.
+func refreshOSColors() {
+	colors := []lipgloss.Color{
+		Subtext0, // linux
+		Peach,    // ubuntu
+		Red,      // debian
+		Blue,     // arch
+		Blue,     // fedora
+		Mauve,    // centos
+		Blue,     // alpine
+		Subtext0, // kali
+		Yellow,   // mikrotik
+		Blue,     // windows
+	}
+	for i := range OSOptions {
+		if i < len(colors) {
+			OSOptions[i].Color = colors[i]
+		}
+	}
+}

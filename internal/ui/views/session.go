@@ -3,6 +3,7 @@ package views
 import (
 	"context"
 	"fmt"
+	"image/color"
 	"strings"
 	"sync"
 	"time"
@@ -61,6 +62,13 @@ type EditHostFromSessionMsg struct {
 	HostID int64
 }
 
+// SessionSelScrollMsg drives smooth auto-scrolling while dragging a mouse selection
+// at the top or bottom edge of the terminal viewport.
+type SessionSelScrollMsg struct {
+	TabID int64
+	Gen   int64
+}
+
 const (
 	sessBtnCancel = 100 + iota
 	sessBtnRetry
@@ -68,6 +76,7 @@ const (
 	sessBtnClose
 	sessBtnSaveToggle
 	sessBtnReconnect
+	sessBtnTogglePass
 )
 
 // SessionTab manages one embedded SSH terminal tab and its connection state machine.
@@ -97,7 +106,12 @@ type SessionTab struct {
 	ioCtx        context.Context
 	ioCancel     context.CancelFunc
 	scrollOffset int
-	sel          ssh.ScreenSelection
+	sel          ssh.GlobalSelection
+	selDragging  bool
+	selLastX     int
+	selLastY     int
+	selScrollDir int // -1 down, 0 none, +1 up
+	selScrollGen int64
 	startedAt    time.Time
 	lastDuration time.Duration
 	loggedRun    bool
@@ -106,6 +120,7 @@ type SessionTab struct {
 	errFocus  int // StateError: 0=Retry, 1=Edit Host, 2=Close Tab
 	authFocus int // StateAuthFailed: 0=Password, 1=Save toggle, 2=Reconnect, 3=Close
 	saveVault bool
+	showPass  bool
 	passInput textinput.Model
 
 	hitRects []rect
@@ -213,6 +228,33 @@ func (s *SessionTab) currentStep() string {
 	return s.stepText
 }
 
+// ApplyTheme pushes the active UI/terminal theme colors to this tab's live PTY
+// emulator and refreshes its spinner style.
+func (s *SessionTab) ApplyTheme() {
+	s.spinner.Style = lipgloss.NewStyle().Foreground(theme.Yellow).Background(theme.Base)
+	if s.term == nil {
+		return
+	}
+	p := theme.Current()
+	fg, okF := theme.ParseHexColor(p.TermFG)
+	bg, okB := theme.ParseHexColor(p.TermBG)
+	if !okF {
+		fg = color.RGBA{R: 0xcd, G: 0xd6, B: 0xf4, A: 0xff}
+	}
+	if !okB {
+		bg = color.RGBA{R: 0x1e, G: 0x1e, B: 0x2e, A: 0xff}
+	}
+	var ansi16 [16]color.RGBA
+	for i := 0; i < 16; i++ {
+		if c, ok := theme.ParseHexColor(p.ANSI[i]); ok {
+			ansi16[i] = c
+		} else {
+			ansi16[i] = fg
+		}
+	}
+	s.term.ApplyTheme(fg, bg, ansi16)
+}
+
 // SetSize updates the viewport size and forwards PTY resize if connected.
 func (s *SessionTab) SetSize(w, h int) {
 	if w < 10 {
@@ -220,6 +262,11 @@ func (s *SessionTab) SetSize(w, h int) {
 	}
 	if h < 4 {
 		h = 4
+	}
+	if s.width != w || s.height != h {
+		s.sel = ssh.GlobalSelection{}
+		s.selDragging = false
+		s.selScrollDir = 0
 	}
 	s.width = w
 	s.height = h
@@ -316,6 +363,8 @@ func (s *SessionTab) Update(msg tea.Msg) tea.Cmd {
 			if isAuth {
 				s.State = StateAuthFailed
 				s.authFocus = 0
+				s.showPass = false
+				s.passInput.EchoMode = textinput.EchoPassword
 				s.passInput.SetValue("")
 				s.passInput.Focus()
 			} else {
@@ -329,7 +378,10 @@ func (s *SessionTab) Update(msg tea.Msg) tea.Cmd {
 		s.term = m.Session
 		s.startedAt = time.Now().UTC()
 		s.scrollOffset = 0
-		s.sel = ssh.ScreenSelection{}
+		s.sel = ssh.GlobalSelection{}
+		s.selDragging = false
+		s.selScrollDir = 0
+		s.ApplyTheme()
 		s.term.Resize(s.width, s.height)
 
 		ioCtx, ioCancel := context.WithCancel(context.Background())
@@ -342,7 +394,7 @@ func (s *SessionTab) Update(msg tea.Msg) tea.Cmd {
 			waitSessionDone(s.ID, s.term.Done(), ioCtx),
 		)
 
-		cmds = append(cmds, toastCmd(components.ToastInfo, "Connected • drag mouse to select/copy • Alt+C copy all • Ctrl+V paste"))
+		cmds = append(cmds, toastCmd(components.ToastInfo, "Connected • Drag+Scroll select/copy • Alt+A copy all • Ctrl+V paste"))
 
 		// Save updated password in vault if user opted in on auth retry.
 		if m.UsedSecret != "" && s.saveVault {
@@ -368,6 +420,8 @@ func (s *SessionTab) Update(msg tea.Msg) tea.Cmd {
 		s.lastDuration = time.Since(s.startedAt)
 		durSec := int(s.lastDuration.Seconds())
 		tPath := s.transcriptPath()
+		s.selDragging = false
+		s.selScrollDir = 0
 		s.closeTerm()
 		s.State = StateDisconnected
 		status := db.LogStatusSuccess
@@ -376,6 +430,14 @@ func (s *SessionTab) Update(msg tea.Msg) tea.Cmd {
 		}
 		s.recordLog(status, durSec, tPath)
 		return func() tea.Msg { return DataChangedMsg{} }
+
+	case SessionSelScrollMsg:
+		if m.TabID != s.ID || m.Gen != s.selScrollGen || !s.selDragging || s.selScrollDir == 0 || s.term == nil {
+			return nil
+		}
+		s.adjustScroll(s.selScrollDir * 2)
+		s.updateSelectionEnd(s.selLastX, s.selLastY)
+		return s.nextSelScrollTick()
 
 	case tea.MouseMsg:
 		return s.handleMouse(m)
@@ -404,30 +466,93 @@ func (s *SessionTab) persistSecret(secret string) error {
 
 func (s *SessionTab) handleMouse(m tea.MouseMsg) tea.Cmd {
 	if s.State == StateConnected {
+		if s.term == nil {
+			return nil
+		}
+
+		// When a nested TUI app (opencode, agy, vim, htop, tmux, etc.) enables
+		// mouse tracking, forward clicks/drags/wheel straight to the remote PTY
+		// so interactive UI works just like a local terminal. Holding Shift
+		// bypasses forwarding to force local text selection & copy.
+		if s.term.MouseMode() != 0 && !m.Shift {
+			s.sel = ssh.GlobalSelection{}
+			s.selDragging = false
+			s.selScrollDir = 0
+			s.term.SendMouse(m)
+			return nil
+		}
+
+		// In alternate-screen apps without explicit mouse reporting (e.g. less/man),
+		// translate wheel scrolls into arrow keys for natural scrolling.
+		if s.term.IsAltScreen() && !m.Shift && !s.selDragging {
+			if m.Button == tea.MouseButtonWheelUp {
+				s.term.SendRawBytes([]byte("\x1b[A\x1b[A\x1b[A"))
+				return nil
+			}
+			if m.Button == tea.MouseButtonWheelDown {
+				s.term.SendRawBytes([]byte("\x1b[B\x1b[B\x1b[B"))
+				return nil
+			}
+		}
+
 		switch {
 		case m.Action == tea.MouseActionPress && m.Button == tea.MouseButtonLeft:
-			// Start a live-screen text selection. Bubble Tea owns mouse input
-			// in the TUI, so native terminal selection is not possible here.
-			s.scrollOffset = 0
-			s.sel = ssh.ScreenSelection{
-				Active: true,
-				X0:     m.X, Y0: m.Y,
-				X1: m.X, Y1: m.Y,
+			sbLen := s.term.ScrollbackLen()
+			clampedY := clampInt(m.Y, 0, maxInt(0, s.height-1))
+			gLine := sbLen - s.scrollOffset + clampedY
+			s.sel = ssh.GlobalSelection{
+				Active:  true,
+				AnchorX: clampInt(m.X, 0, maxInt(0, s.width-1)),
+				AnchorL: gLine,
+				EndX:    clampInt(m.X, 0, maxInt(0, s.width-1)),
+				EndL:    gLine,
+			}
+			s.selDragging = true
+			s.selLastX = m.X
+			s.selLastY = m.Y
+			s.selScrollDir = 0
+			return nil
+
+		case m.Action == tea.MouseActionMotion && m.Button == tea.MouseButtonLeft && s.selDragging:
+			s.selLastX = m.X
+			s.selLastY = m.Y
+			s.updateSelectionEnd(m.X, m.Y)
+			prevDir := s.selScrollDir
+			switch {
+			case m.Y <= 0:
+				s.selScrollDir = 1
+			case m.Y >= s.height-1:
+				s.selScrollDir = -1
+			default:
+				s.selScrollDir = 0
+			}
+			if s.selScrollDir != 0 && prevDir == 0 {
+				s.selScrollGen++
+				return s.nextSelScrollTick()
+			}
+			if s.selScrollDir == 0 && prevDir != 0 {
+				s.selScrollGen++
 			}
 			return nil
-		case m.Action == tea.MouseActionMotion && m.Button == tea.MouseButtonLeft && s.sel.Active:
-			s.sel.X1, s.sel.Y1 = m.X, m.Y
-			return nil
-		case m.Action == tea.MouseActionRelease && s.sel.Active:
-			s.sel.X1, s.sel.Y1 = m.X, m.Y
+
+		case m.Action == tea.MouseActionRelease && s.selDragging:
+			s.selDragging = false
+			s.selScrollDir = 0
+			s.selScrollGen++
+			s.updateSelectionEnd(m.X, m.Y)
 			return s.copySelection()
+
 		case m.Button == tea.MouseButtonWheelUp:
-			s.scrollOffset += 3
+			s.adjustScroll(3)
+			if s.selDragging {
+				s.updateSelectionEnd(s.selLastX, s.selLastY)
+			}
 			return nil
+
 		case m.Button == tea.MouseButtonWheelDown:
-			s.scrollOffset -= 3
-			if s.scrollOffset < 0 {
-				s.scrollOffset = 0
+			s.adjustScroll(-3)
+			if s.selDragging {
+				s.updateSelectionEnd(s.selLastX, s.selLastY)
 			}
 			return nil
 		}
@@ -452,12 +577,57 @@ func (s *SessionTab) handleMouse(m tea.MouseMsg) tea.Cmd {
 			case sessBtnSaveToggle:
 				s.saveVault = !s.saveVault
 				return nil
+			case sessBtnTogglePass:
+				s.togglePassVisibility()
+				return nil
 			case sessBtnReconnect:
 				return s.submitAuthRetry()
 			}
 		}
 	}
 	return nil
+}
+
+func (s *SessionTab) adjustScroll(delta int) {
+	if s.term == nil {
+		return
+	}
+	sbLen := s.term.ScrollbackLen()
+	s.scrollOffset += delta
+	if s.scrollOffset < 0 {
+		s.scrollOffset = 0
+	}
+	if s.scrollOffset > sbLen {
+		s.scrollOffset = sbLen
+	}
+}
+
+func (s *SessionTab) updateSelectionEnd(x, y int) {
+	if s.term == nil || !s.sel.Active {
+		return
+	}
+	sbLen := s.term.ScrollbackLen()
+	clampedX := clampInt(x, 0, maxInt(0, s.width-1))
+	clampedY := clampInt(y, 0, maxInt(0, s.height-1))
+	s.sel.EndX = clampedX
+	s.sel.EndL = sbLen - s.scrollOffset + clampedY
+}
+
+func (s *SessionTab) nextSelScrollTick() tea.Cmd {
+	tabID := s.ID
+	gen := s.selScrollGen
+	return tea.Tick(55*time.Millisecond, func(time.Time) tea.Msg {
+		return SessionSelScrollMsg{TabID: tabID, Gen: gen}
+	})
+}
+
+func (s *SessionTab) togglePassVisibility() {
+	s.showPass = !s.showPass
+	if s.showPass {
+		s.passInput.EchoMode = textinput.EchoNormal
+	} else {
+		s.passInput.EchoMode = textinput.EchoPassword
+	}
 }
 
 func (s *SessionTab) handleKey(m tea.KeyMsg) tea.Cmd {
@@ -474,6 +644,9 @@ func (s *SessionTab) handleKey(m tea.KeyMsg) tea.Cmd {
 		case "esc":
 			s.Close()
 			return func() tea.Msg { return CloseSessionTabMsg{TabID: s.ID} }
+		case "ctrl+r":
+			s.togglePassVisibility()
+			return nil
 		case "tab", "down":
 			s.authFocus = (s.authFocus + 1) % 4
 			s.syncAuthFocus()
@@ -550,21 +723,25 @@ func (s *SessionTab) handleKey(m tea.KeyMsg) tea.Cmd {
 		}
 		switch m.String() {
 		case "alt+c":
-			// Copy the visible terminal screen when no mouse selection was made.
+			if s.sel.Active {
+				return s.copySelection()
+			}
 			return s.copyScreen()
+		case "alt+a":
+			return s.copyAllHistory()
 		case "ctrl+v", "alt+v":
 			return s.pasteClipboard()
 		case "shift+pgup":
-			s.scrollOffset += maxInt(1, s.height/2)
+			s.adjustScroll(maxInt(1, s.height/2))
 			return nil
 		case "shift+pgdown":
-			s.scrollOffset -= maxInt(1, s.height/2)
-			if s.scrollOffset < 0 {
-				s.scrollOffset = 0
-			}
+			s.adjustScroll(-maxInt(1, s.height/2))
 			return nil
 		}
 		s.scrollOffset = 0
+		s.sel = ssh.GlobalSelection{}
+		s.selDragging = false
+		s.selScrollDir = 0
 		s.term.WriteKey(m)
 		return nil
 	}
@@ -592,19 +769,27 @@ func (s *SessionTab) copySelection() tea.Cmd {
 	if s.term == nil || !s.sel.Active {
 		return nil
 	}
-	text := s.term.SelectedText(s.sel)
-	s.sel = ssh.ScreenSelection{}
+	text := s.term.SelectedGlobalText(s.sel)
+	s.sel = ssh.GlobalSelection{}
 	if strings.TrimSpace(text) == "" {
 		return nil
 	}
 	return s.copyText(text)
 }
 
+func (s *SessionTab) copyAllHistory() tea.Cmd {
+	if s.term == nil {
+		return nil
+	}
+	s.sel = ssh.GlobalSelection{}
+	return s.copyText(s.term.AllText())
+}
+
 func (s *SessionTab) copyScreen() tea.Cmd {
 	if s.term == nil {
 		return nil
 	}
-	s.sel = ssh.ScreenSelection{}
+	s.sel = ssh.GlobalSelection{}
 	frame, _, _ := s.term.Render(0, false)
 	plain := components.SanitizeTranscript([]byte(frame))
 	lines := strings.Split(plain, "\n")
@@ -651,10 +836,27 @@ func (s *SessionTab) View(w, h int) string {
 		if s.term == nil {
 			return ""
 		}
-		frame, clamped, _ := s.term.RenderWithSelection(s.scrollOffset, true, s.sel)
+		frame, clamped, _ := s.term.RenderWithGlobalSelection(s.scrollOffset, true, s.sel)
 		s.scrollOffset = clamped
+		// Pad every terminal row to full viewport width with the active theme's Base background
+		// so light/pastel themes look crisp edge-to-edge without black/gray gaps.
+		termBG := lipgloss.Color(theme.Current().TermBG)
+		rawLines := strings.Split(frame, "\n")
+		outLines := make([]string, h)
+		for i := 0; i < h; i++ {
+			if i < len(rawLines) {
+				row := rawLines[i]
+				if rw := lipgloss.Width(row); rw < w {
+					row += theme.SpaceBg(termBG, w-rw)
+				}
+				outLines[i] = row
+			} else {
+				outLines[i] = theme.SpaceBg(termBG, w)
+			}
+		}
+		frame = strings.Join(outLines, "\n")
 		if clamped > 0 {
-			badge := theme.ActionPill.Render(fmt.Sprintf("Scrollback -%dL (Shift+PgDn)", clamped))
+			badge := theme.ActionPill.Render(fmt.Sprintf("Scrollback -%dL  •  Alt+A Copy All", clamped))
 			frame = components.OverlayTopRight(frame, badge, w)
 		}
 		return frame
@@ -778,6 +980,12 @@ func (s *SessionTab) renderAuthFailedCard(w, h int) string {
 
 	passBox := RenderRoundedInputBox(&s.passInput, innerW, s.authFocus == 0, theme.Mantle, theme.Base)
 
+	pwToggleLabel := "[󰈈 Show (Ctrl+R)]"
+	if s.showPass {
+		pwToggleLabel = "[󰈉 Hide (Ctrl+R)]"
+	}
+	pwToggle := lipgloss.NewStyle().Foreground(theme.Blue).Background(theme.Base).Bold(true).Render(pwToggleLabel)
+
 	check := "[ ] Update saved password in vault"
 	if s.saveVault {
 		check = "[✓] Update saved password in vault"
@@ -797,7 +1005,10 @@ func (s *SessionTab) renderAuthFailedCard(w, h int) string {
 		lines = append(lines, theme.InspectorLabel.Background(theme.Base).Render(s.errMsg))
 	}
 	lines = append(lines, "")
+	passLabelIdx := len(lines)
+	lines = append(lines, theme.InspectorLabel.Background(theme.Base).Render("Password: ")+pwToggle)
 	lines = append(lines, strings.Split(passBox, "\n")...)
+	checkLineIdx := len(lines)
 	lines = append(lines, checkLine)
 
 	recStyle := theme.ButtonInactive
@@ -819,18 +1030,31 @@ func (s *SessionTab) renderAuthFailedCard(w, h int) string {
 
 	out := s.renderCardCentered(w, h, 66, theme.Red, lines, "", btns)
 
-	// Also register clickable hitbox for the saveVault toggle line (2 rows above buttons).
+	// Use exact measured rendered box height for clickable hitboxes at any window size.
+	// renderCardCentered puts: border(1) + padding(1) + len(lines) + blank(1) + btnRow(1) + padding(1) + border(1).
 	boxH := len(lines) + 6
 	boxY0 := maxInt(0, (h-boxH)/2)
 	boxX0 := maxInt(0, (w-cardW)/2)
-	toggleY := boxY0 + boxH - 5
-	s.hitRects = append(s.hitRects, rect{
-		id: sessBtnSaveToggle,
-		x0: boxX0 + 3,
-		y0: toggleY,
-		x1: boxX0 + 3 + lipgloss.Width(checkLine),
-		y1: toggleY + 1,
-	})
+	contentX := boxX0 + 3
+	contentY := boxY0 + 2
+
+	toggleLblX := contentX + lipgloss.Width("Password: ")
+	s.hitRects = append(s.hitRects,
+		rect{
+			id: sessBtnTogglePass,
+			x0: toggleLblX,
+			y0: contentY + passLabelIdx,
+			x1: toggleLblX + lipgloss.Width(pwToggle),
+			y1: contentY + passLabelIdx + 1,
+		},
+		rect{
+			id: sessBtnSaveToggle,
+			x0: contentX,
+			y0: contentY + checkLineIdx,
+			x1: contentX + lipgloss.Width(checkLine),
+			y1: contentY + checkLineIdx + 1,
+		},
+	)
 	return out
 }
 

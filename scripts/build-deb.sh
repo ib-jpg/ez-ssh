@@ -46,9 +46,14 @@ find "${STAGE}" -type d -exec chmod 0755 {} +
 cd "${ROOT_DIR}"
 echo "Building ez-ssh ${VERSION} for Debian/Ubuntu (${DEB_ARCH})..."
 CGO_ENABLED=0 GOOS=linux GOARCH="${GOARCH}" go build -trimpath \
-  -ldflags="-s -w -X main.version=${VERSION}" \
+  -ldflags="-s -w -buildid= -X main.version=${VERSION}" \
   -o "${STAGE}/usr/bin/ez-ssh" ./cmd/ez-ssh
 chmod 0755 "${STAGE}/usr/bin/ez-ssh"
+
+if [ "${USE_UPX:-0}" = "1" ] && command -v upx >/dev/null 2>&1; then
+  echo "Compressing binary with UPX (--best --lzma)..."
+  upx --best --lzma "${STAGE}/usr/bin/ez-ssh" >/dev/null 2>&1 || true
+fi
 
 gzip -9 -n -c "${ROOT_DIR}/docs/ez-ssh.1" > "${STAGE}/usr/share/man/man1/ez-ssh.1.gz"
 chmod 0644 "${STAGE}/usr/share/man/man1/ez-ssh.1.gz"

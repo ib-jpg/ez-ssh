@@ -62,6 +62,7 @@ const (
 	actNewHost   = 8
 	actQuickTerm = 9
 	actImport    = 10
+	actRevealPw  = 11
 )
 
 type dropdownEntry struct {
@@ -144,6 +145,11 @@ type HostsView struct {
 	inKeyPath  textinput.Model
 	inGroup    textinput.Model
 	inTags     textinput.Model
+
+	showPassword       bool
+	savedPwPreview     string
+	revealInspectorPw  bool
+	revealInspectorFor int64
 }
 
 // NewHostsView constructs a HostsView backed by store and vault.
@@ -401,6 +407,16 @@ func (v *HostsView) Update(msg tea.Msg) tea.Cmd {
 			return v.promptDeleteSelected()
 		case "I":
 			return v.importSSHConfig()
+		case "p":
+			if h, ok := v.selected(); ok {
+				if v.revealInspectorPw && v.revealInspectorFor == h.ID {
+					v.revealInspectorPw = false
+					v.revealInspectorFor = 0
+				} else {
+					v.revealInspectorPw = true
+					v.revealInspectorFor = h.ID
+				}
+			}
 		case "c":
 			return v.duplicateSelected()
 		}
@@ -505,6 +521,16 @@ func (v *HostsView) HandleMouse(innerX, innerY int, button tea.MouseButton, doub
 				return nil
 			case actCollapse:
 				return func() tea.Msg { return ToggleInspectorMsg{} }
+			case actRevealPw:
+				if h, ok := v.selected(); ok {
+					if v.revealInspectorPw && v.revealInspectorFor == h.ID {
+						v.revealInspectorPw = false
+						v.revealInspectorFor = 0
+					} else {
+						v.revealInspectorPw = true
+						v.revealInspectorFor = h.ID
+					}
+				}
 			}
 			return nil
 		}
@@ -645,6 +671,10 @@ func (v *HostsView) moveCursor(delta int) {
 	}
 	if next >= len(v.filtered) {
 		next = len(v.filtered) - 1
+	}
+	if next != v.cursor {
+		v.revealInspectorPw = false
+		v.revealInspectorFor = 0
 	}
 	v.cursor = next
 }
@@ -892,6 +922,9 @@ func (v *HostsView) openNewModal() tea.Cmd {
 	v.inUsername.SetValue("")
 	v.inPassword.SetValue("")
 	v.inPassword.Placeholder = "password"
+	v.inPassword.EchoMode = textinput.EchoPassword
+	v.showPassword = false
+	v.savedPwPreview = ""
 	v.inKeyPath.SetValue("~/.ssh/id_ed25519")
 	v.inGroup.SetValue("General")
 	v.inTags.SetValue("")
@@ -923,6 +956,9 @@ func (v *HostsView) openEditModal() tea.Cmd {
 	v.inPort.SetValue(strconv.Itoa(h.Port))
 	v.inUsername.SetValue(h.Username)
 	v.inPassword.SetValue("")
+	v.inPassword.EchoMode = textinput.EchoPassword
+	v.showPassword = false
+	v.savedPwPreview = ""
 	v.inKeyPath.SetValue("~/.ssh/id_ed25519")
 	v.inGroup.SetValue(h.GroupName)
 	v.inTags.SetValue(h.Tags)
@@ -990,6 +1026,48 @@ func (v *HostsView) syncModalFocus() {
 	}
 }
 
+func (v *HostsView) togglePasswordVisibility() {
+	v.showPassword = !v.showPassword
+	if v.showPassword {
+		v.inPassword.EchoMode = textinput.EchoNormal
+		if v.editingID > 0 && len(v.existingInlineSecret) > 0 && v.inPassword.Value() == "" && v.vault != nil {
+			if dec, err := v.vault.Decrypt(v.existingInlineSecret); err == nil {
+				v.savedPwPreview = dec
+			}
+		}
+	} else {
+		v.inPassword.EchoMode = textinput.EchoPassword
+		v.savedPwPreview = ""
+	}
+}
+
+func (v *HostsView) hostPasswordValue(item db.Host) (string, bool) {
+	if v.vault == nil {
+		return "", len(item.InlineSecretEnc) > 0
+	}
+	if len(item.InlineSecretEnc) > 0 {
+		if v.revealInspectorPw && v.revealInspectorFor == item.ID {
+			if dec, err := v.vault.Decrypt(item.InlineSecretEnc); err == nil {
+				return dec, true
+			}
+		}
+		return "", true
+	}
+	if item.KeychainID != nil {
+		for _, k := range v.keychains {
+			if k.ID == *item.KeychainID && k.Type == db.KeychainPassword && len(k.SecretEnc) > 0 {
+				if v.revealInspectorPw && v.revealInspectorFor == item.ID {
+					if dec, err := v.vault.Decrypt(k.SecretEnc); err == nil {
+						return dec, true
+					}
+				}
+				return "", true
+			}
+		}
+	}
+	return "", false
+}
+
 func (v *HostsView) updateModal(msg tea.KeyMsg) tea.Cmd {
 	fields := v.activeFormFields()
 	curField := fields[v.formFocus]
@@ -1008,6 +1086,11 @@ func (v *HostsView) updateModal(msg tea.KeyMsg) tea.Cmd {
 		return nil
 	case "ctrl+s", "enter":
 		return v.saveModal()
+	case "ctrl+r":
+		if v.authMode == hostAuthPassword {
+			v.togglePasswordVisibility()
+			return nil
+		}
 	}
 
 	switch curField {
@@ -1213,8 +1296,8 @@ func (v *HostsView) ViewMain(w, h int) string {
 	rightW := 0
 	dividerW := 0
 	canvasW := w
-	if v.showInspector && w >= 74 {
-		rightW = clampInt(w/3, 34, 38)
+	if v.showInspector && w >= 78 {
+		rightW = clampInt(w/3, 30, 38)
 		dividerW = 1
 		canvasW = w - rightW - dividerW
 	}
@@ -1459,7 +1542,7 @@ func (v *HostsView) renderCardGrid(gridW, gridH int) string {
 	v.rowOffset = EnsureVisible(cursorRow, v.rowOffset, visibleRows, totalRows)
 
 	var gridLines []string
-	curY := 5 // rows 0..2 search bar, row 3 toolbar, row 4 section header
+	curY := 6 // rows 0..2 search bar, row 3 toolbar, row 4 spacer, row 5 section header
 	for r := 0; r < visibleRows; r++ {
 		rowIdx := v.rowOffset + r
 		if rowIdx >= totalRows {
@@ -1656,8 +1739,17 @@ func (v *HostsView) renderRightDetailsPanel(outerW, outerH, startX int) string {
 		mcLbl("CREDENTIALS") + theme.SpaceBg(theme.Base, maxInt(0, cardInnerW-11)),
 		mcKV("User", item.Username),
 		mcKV("Auth", hostAuthSummary(item)),
-		mcKV("Record", recStr+" · "+HumanTimeAgo(item.LastConnectedAt)),
 	}
+	passLineInBox3 := -1
+	if secret, hasSecret := v.hostPasswordValue(item); hasSecret {
+		passLineInBox3 = len(box3Lines)
+		if v.revealInspectorPw && v.revealInspectorFor == item.ID && secret != "" {
+			box3Lines = append(box3Lines, mcKV("Pass", secret+"  [p Hide]"))
+		} else {
+			box3Lines = append(box3Lines, mcKV("Pass", "••••••••  [p Show]"))
+		}
+	}
+	box3Lines = append(box3Lines, mcKV("Record", recStr+" · "+HumanTimeAgo(item.LastConnectedAt)))
 	if strings.TrimSpace(item.Notes) != "" {
 		box3Lines = append(box3Lines, mcKV("Notes", item.Notes))
 	}
@@ -1668,20 +1760,37 @@ func (v *HostsView) renderRightDetailsPanel(outerW, outerH, startX int) string {
 
 	// Assemble lines ensuring Header (y=0) and Connect button (y=outerH-1) NEVER clip!
 	var middle []string
+	box3StartInMiddle := -1
 	if outerH >= 24 {
 		middle = append(middle, "")
 		middle = append(middle, strings.Split(box1, "\n")...)
 		middle = append(middle, strings.Split(box2, "\n")...)
+		box3StartInMiddle = len(middle)
 		middle = append(middle, strings.Split(box3, "\n")...)
 	} else {
 		// Compact mode on short terminals: Address + compact Credentials
 		middle = append(middle, strings.Split(box1, "\n")...)
+		box3StartInMiddle = len(middle)
 		middle = append(middle, strings.Split(box3, "\n")...)
 	}
 
 	maxMiddle := maxInt(0, outerH-2)
 	if len(middle) > maxMiddle {
 		middle = middle[:maxMiddle]
+	}
+
+	if passLineInBox3 >= 0 && box3StartInMiddle >= 0 {
+		passRowInMiddle := box3StartInMiddle + 1 + passLineInBox3 // +1 for MiniCard top border
+		if passRowInMiddle < len(middle) {
+			passRowY := 1 + passRowInMiddle // +1 for hdrRow at y=0
+			v.actionRects = append(v.actionRects, rect{
+				id: actRevealPw,
+				x0: startX + 1,
+				y0: passRowY,
+				x1: startX + 1 + innerW,
+				y1: passRowY + 1,
+			})
+		}
 	}
 
 	out := make([]string, 0, outerH)
@@ -1973,8 +2082,22 @@ func (v *HostsView) renderHostModal(fullW, fullH int) string {
 		if v.editingID > 0 && len(v.existingInlineSecret) > 0 {
 			pwLabel = "Password (leave blank to keep saved)"
 		}
-		block4Lines = append(block4Lines, fieldLbl(hfAuthDetail, pwLabel, contentW))
+		toggleTxt := "󰈈 Ctrl+R Show"
+		if v.showPassword {
+			toggleTxt = "󰈉 Ctrl+R Hide"
+		}
+		pwHint := lipgloss.NewStyle().Foreground(theme.Blue).Background(theme.Mantle).Render("  [" + toggleTxt + "]")
+		pwLblStyle := lipgloss.NewStyle().Foreground(theme.Subtext0).Background(theme.Mantle)
+		if focusedField == hfAuthDetail {
+			pwLblStyle = lipgloss.NewStyle().Foreground(theme.Blue).Background(theme.Mantle).Bold(true)
+		}
+		block4Lines = append(block4Lines, padMantle(pwLblStyle.Render(pwLabel)+pwHint, contentW))
 		block4Lines = append(block4Lines, strings.Split(RenderRoundedInputBox(&v.inPassword, contentW, focusedField == hfAuthDetail, theme.Base, theme.Mantle), "\n")...)
+		if v.showPassword && v.editingID > 0 && len(v.existingInlineSecret) > 0 && v.inPassword.Value() == "" && v.savedPwPreview != "" {
+			savedLine := lipgloss.NewStyle().Foreground(theme.Yellow).Background(theme.Mantle).Render("Saved: ") +
+				lipgloss.NewStyle().Foreground(theme.Text).Background(theme.Mantle).Bold(true).Render(v.savedPwPreview)
+			block4Lines = append(block4Lines, padMantle(savedLine, contentW))
+		}
 	case hostAuthKeyPath:
 		block4Lines = append(block4Lines, fieldLbl(hfAuthDetail, "Key Path *", contentW))
 		block4Lines = append(block4Lines, strings.Split(RenderRoundedInputBox(&v.inKeyPath, contentW, focusedField == hfAuthDetail, theme.Base, theme.Mantle), "\n")...)
@@ -2229,12 +2352,12 @@ func (v *HostsView) Hints() []components.KeyHint {
 	}
 	return []components.KeyHint{
 		{Key: "Enter", Desc: "Connect"},
-		{Key: "m", Desc: "Menu"},
+		{Key: "p", Desc: "Pass"},
 		{Key: "s", Desc: "SFTP"},
 		{Key: "n", Desc: "New"},
-		{Key: "t", Desc: "Quick Term"},
 		{Key: "e", Desc: "Edit"},
-		{Key: "I", Desc: "Import"},
+		{Key: "m", Desc: "Menu"},
+		{Key: "T", Desc: "Theme"},
 		{Key: "/", Desc: "Search"},
 		{Key: "i", Desc: "Detail"},
 	}

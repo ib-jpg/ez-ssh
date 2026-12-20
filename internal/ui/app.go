@@ -50,6 +50,7 @@ const (
 	hitSession
 	hitSessionClose
 	hitNewSession
+	hitTheme
 )
 
 type topHit struct {
@@ -122,6 +123,10 @@ type AppModel struct {
 	quickConnectHosts []db.Host
 	quickConnectIdx   int
 
+	themePickerOpen bool
+	themePickerIdx  int
+	themePrevID     string
+
 	intro        bool
 	introVersion string
 	version      string
@@ -133,6 +138,11 @@ type AppModel struct {
 
 // NewAppModel creates the root TUI model initialized with all views and DB counts.
 func NewAppModel(cfg *config.Config, store *db.Store, vault *crypto.Vault, tunnelMgr *ssh.TunnelManager) *AppModel {
+	if cfg != nil {
+		if st := config.LoadSettings(cfg.ConfigDir); st.Theme != "" {
+			theme.Apply(st.Theme)
+		}
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 
 	m := &AppModel{
@@ -196,7 +206,7 @@ func (m *AppModel) Init() tea.Cmd {
 
 func (m *AppModel) showWinterWidget() bool {
 	lm := m.computeVaultLayout()
-	return m.height >= 26 && lm.bodyH >= 24
+	return lm.sidebarW >= 22 && m.height >= 26 && lm.bodyH >= 24
 }
 
 func (m *AppModel) ensureWinterTicker() tea.Cmd {
@@ -301,9 +311,13 @@ func (m *AppModel) computeVaultLayout() layoutMetrics {
 		h = minTermHeight
 	}
 
-	// Keep the sidebar wide enough for the fixed 18-cell winter scene even on
-	// narrow terminals (24 outer cells => 22 inner cells after the divider).
+	// Adaptive sidebar width so resizing smaller never crushes the workspace.
 	sidebarW := 24
+	if w < 68 {
+		sidebarW = 18
+	} else if w < 96 {
+		sidebarW = 20
+	}
 	rightW := w - sidebarW
 	// top bar + gap above workspace + gap below workspace + footer hints
 	bodyH := h - topBarHeight - topGapRows - bottomGapRows - 1
@@ -492,6 +506,14 @@ func (m *AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.syncActiveHostDots()
 		return m, cmd
 
+	case views.SessionSelScrollMsg:
+		for _, s := range m.sessions {
+			if s.ID == msg.TabID {
+				return m, s.Update(msg)
+			}
+		}
+		return m, nil
+
 	case spinner.TickMsg:
 		var cmds []tea.Cmd
 		for _, s := range m.sessions {
@@ -601,6 +623,14 @@ func (m *AppModel) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.closeSessionAt(m.activeSessionIdx)
 			return m, m.ensureWinterTicker()
 		}
+	case "alt+t":
+		m.quickConnectOpen = false
+		m.openThemePicker()
+		return m, nil
+	}
+
+	if m.themePickerOpen {
+		return m, m.updateThemePicker(msg)
 	}
 
 	if m.quickConnectOpen {
@@ -671,6 +701,9 @@ func (m *AppModel) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.showInspector = !m.showInspector
 		m.syncViewSizes()
 		return m, nil
+	case "T":
+		m.openThemePicker()
+		return m, nil
 	}
 
 	return m, av.Update(msg)
@@ -681,7 +714,7 @@ func (m *AppModel) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 		m.intro = false // a click skips the intro without reaching any view
 		return m, nil
 	}
-	if m.quickConnectOpen {
+	if m.quickConnectOpen || m.themePickerOpen {
 		return m, nil
 	}
 
@@ -705,11 +738,25 @@ func (m *AppModel) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 					return m, m.ensureWinterTicker()
 				case hitNewSession:
 					return m, m.openQuickConnect()
+				case hitTheme:
+					m.openThemePicker()
+					return m, nil
 				}
 				return m, nil
 			}
 		}
 		return m, nil
+	}
+
+	// Ignore clicks on the top/bottom breathing-room gap rows when inside a live session
+	// so nested TUI apps (opencode/agy) never receive spurious row-0 or bottom-row clicks.
+	if m.activeWS == wsSession {
+		if msg.Y >= topBarHeight && msg.Y < topBarHeight+topGapRows {
+			return m, nil
+		}
+		if msg.Y >= m.height-bottomGapRows {
+			return m, nil
+		}
 	}
 
 	// Adjust Y coordinate for views below the Top Workspace Tab Bar and its
@@ -869,6 +916,89 @@ func (m *AppModel) cycleWorkspace(delta int) {
 	}
 }
 
+func (m *AppModel) openThemePicker() {
+	m.themePrevID = theme.Current().ID
+	m.themePickerIdx = theme.IndexOf(m.themePrevID)
+	m.themePickerOpen = true
+}
+
+func (m *AppModel) applyThemeAll(id string) {
+	theme.Apply(id)
+	for _, s := range m.sessions {
+		s.ApplyTheme()
+	}
+}
+
+func (m *AppModel) updateThemePicker(msg tea.KeyMsg) tea.Cmd {
+	n := len(theme.Themes)
+	if n == 0 {
+		m.themePickerOpen = false
+		return nil
+	}
+	switch msg.String() {
+	case "esc", "q":
+		m.applyThemeAll(m.themePrevID)
+		m.themePickerOpen = false
+		return nil
+	case "j", "down":
+		m.themePickerIdx = (m.themePickerIdx + 1) % n
+		m.applyThemeAll(theme.Themes[m.themePickerIdx].ID)
+		return nil
+	case "k", "up":
+		m.themePickerIdx = (m.themePickerIdx - 1 + n) % n
+		m.applyThemeAll(theme.Themes[m.themePickerIdx].ID)
+		return nil
+	case "enter":
+		chosen := theme.Themes[clampInt(m.themePickerIdx, 0, n-1)]
+		m.applyThemeAll(chosen.ID)
+		m.themePickerOpen = false
+		if m.cfg != nil {
+			_ = config.SaveSettings(m.cfg.ConfigDir, config.Settings{Theme: chosen.ID})
+		}
+		return m.toast.Show(components.ToastSuccess, "Theme: "+chosen.Name)
+	}
+	return nil
+}
+
+func (m *AppModel) renderThemePickerModal(w, h int) string {
+	maxCardW := minInt(66, maxInt(36, w-4))
+	innerW := maxInt(20, maxCardW-8)
+	rows := make([]string, 0, len(theme.Themes))
+	for i, p := range theme.Themes {
+		rowBg := theme.Base
+		marker := "  "
+		if i == m.themePickerIdx {
+			marker = "▸ "
+			rowBg = theme.Surface0
+		}
+		swatches := lipgloss.NewStyle().Foreground(p.Blue).Background(rowBg).Render("●") +
+			lipgloss.NewStyle().Foreground(p.Mauve).Background(rowBg).Render("●") +
+			lipgloss.NewStyle().Foreground(p.Green).Background(rowBg).Render("●") +
+			lipgloss.NewStyle().Foreground(p.Peach).Background(rowBg).Render("●") +
+			lipgloss.NewStyle().Foreground(p.Red).Background(rowBg).Render("●")
+		modeTag := "Dark"
+		if p.IsLight {
+			modeTag = "Light"
+		}
+		badge := lipgloss.NewStyle().Foreground(theme.Overlay1).Background(rowBg).Render("[" + modeTag + "]")
+		nameStyled := lipgloss.NewStyle().Foreground(theme.Text).Background(rowBg).Bold(i == m.themePickerIdx).Render(p.Name)
+		subStr := ""
+		if innerW >= 46 {
+			subStr = lipgloss.NewStyle().Foreground(theme.Subtext0).Background(rowBg).Render("  " + p.Subtitle)
+		}
+		line := lipgloss.NewStyle().Foreground(theme.Blue).Background(rowBg).Bold(true).Render(marker) +
+			swatches + theme.SpaceBg(rowBg, 1) + nameStyled + theme.SpaceBg(rowBg, 1) + badge + subStr
+		line = components.Truncate(line, innerW)
+		if lw := lipgloss.Width(line); lw < innerW {
+			line += theme.SpaceBg(rowBg, innerW-lw)
+		}
+		rows = append(rows, line)
+	}
+	body := strings.Join(rows, "\n")
+	footer := theme.InputHint.Render("[j/k] Live Preview  [Enter] Save Theme  [Esc] Cancel")
+	return components.RenderModal(w, h, "Choose Theme (UI + Terminal)", body, footer, maxCardW)
+}
+
 func (m *AppModel) openQuickConnect() tea.Cmd {
 	hosts, _ := m.store.ListHosts()
 	if len(hosts) == 0 {
@@ -961,6 +1091,11 @@ func (m *AppModel) View() string {
 
 	topBar := m.renderTopTabBar(w)
 	contentH := maxInt(1, h-topBarHeight)
+
+	if m.themePickerOpen {
+		modal := m.renderThemePickerModal(w, contentH)
+		return clampFrame(topBar+"\n"+modal, w, h)
+	}
 
 	if m.quickConnectOpen {
 		items := make([]string, len(m.quickConnectHosts))
@@ -1108,12 +1243,35 @@ func (m *AppModel) renderTopTabBar(w int) string {
 		curX += pw
 	}
 
-	// Right-aligned subtle shortcut hint when space allows
-	shortcutHint := "Alt+1..9  Ctrl+W"
-	if w-curX > len(shortcutHint)+4 {
-		pad := w - curX - len(shortcutHint) - 1
-		b.WriteString(theme.SpaceBg(theme.Mantle, pad))
-		b.WriteString(theme.TopBarBg.Render(shortcutHint + " "))
+	// Right-aligned Theme pill (+ optional shortcut hint when space allows)
+	themeLabel := "󰏘 Theme"
+	if w < 78 {
+		themeLabel = "󰏘"
+	}
+	themePill := lipgloss.NewStyle().Foreground(theme.Mauve).Background(theme.Base).Bold(true).Padding(0, 1).Render(themeLabel)
+	themeW := lipgloss.Width(themePill)
+
+	shortcutHint := "Alt+1..9  Ctrl+W  Alt+T"
+	rightHintW := 0
+	showHint := false
+	if w-curX > themeW+len(shortcutHint)+5 {
+		showHint = true
+		rightHintW = len(shortcutHint) + 2
+	}
+
+	if w-curX >= themeW+1 {
+		pad := w - curX - themeW - rightHintW
+		if pad > 0 {
+			b.WriteString(theme.SpaceBg(theme.Mantle, pad))
+			curX += pad
+		}
+		if showHint {
+			b.WriteString(theme.TopBarBg.Render(shortcutHint + "  "))
+			curX += rightHintW
+		}
+		b.WriteString(themePill)
+		m.topTabHits = append(m.topTabHits, topHit{kind: hitTheme, sessionIdx: -1, x0: curX, x1: curX + themeW})
+		curX += themeW
 	} else if curX < w {
 		b.WriteString(theme.SpaceBg(theme.Mantle, w-curX))
 	}
@@ -1226,7 +1384,11 @@ func (m *AppModel) renderSidebar(outerW, outerH int) string {
 		lines[innerH-1] = lipgloss.NewStyle().Foreground(theme.Green).Background(theme.Base).Bold(true).Render(txt) +
 			theme.SpaceBg(theme.Base, maxInt(0, innerW-lipgloss.Width(txt)))
 	} else if innerH >= 10 {
-		txt := components.Truncate(" [1-6] Nav  •  Tab", innerW)
+		hintTxt := " [1-6] Nav • Tab • T"
+		if innerW < 20 {
+			hintTxt = " [1-6] Nav • T"
+		}
+		txt := components.Truncate(hintTxt, innerW)
 		lines[innerH-1] = theme.VersionStyle.Render(txt) +
 			theme.SpaceBg(theme.Base, maxInt(0, innerW-lipgloss.Width(txt)))
 	}

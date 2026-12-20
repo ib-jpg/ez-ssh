@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"os"
+	"runtime/debug"
 
 	tea "github.com/charmbracelet/bubbletea"
 
@@ -13,7 +14,7 @@ import (
 	"github.com/ib-jpg/ez-ssh/internal/ui"
 )
 
-var version = "1.0.1"
+var version = "1.1.0"
 
 func main() {
 	if len(os.Args) >= 2 && os.Args[1] == "--internal-askpass" {
@@ -26,6 +27,11 @@ func main() {
 	if len(os.Args) >= 2 && (os.Args[1] == "--version" || os.Args[1] == "-v") {
 		fmt.Println(ui.RenderBanner(version, 80))
 		return
+	}
+
+	// Keep runtime memory footprint lean unless user explicitly overrides GOGC.
+	if os.Getenv("GOGC") == "" {
+		debug.SetGCPercent(60)
 	}
 
 	cfg, err := config.Load()

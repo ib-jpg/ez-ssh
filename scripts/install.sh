@@ -14,10 +14,19 @@ VERSION="${VERSION#v}"
 
 mkdir -p "${INSTALL_DIR}"
 
-echo "Building static ez-ssh v${VERSION} binary..."
+echo "Building lean static ez-ssh v${VERSION} binary..."
 cd "${ROOT_DIR}"
-CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X main.version=${VERSION}" -o "${TARGET}" ./cmd/ez-ssh
+CGO_ENABLED=0 go build -trimpath \
+  -ldflags="-s -w -buildid= -X main.version=${VERSION}" \
+  -o "${TARGET}" ./cmd/ez-ssh
 chmod 0755 "${TARGET}"
 
-echo "Installed: ${TARGET}"
+# Optional ultra-compression via UPX (cuts binary size ~65-70% if installed).
+if [ "${USE_UPX:-1}" != "0" ] && command -v upx >/dev/null 2>&1; then
+  echo "Compressing binary with UPX (--best --lzma)..."
+  upx --best --lzma "${TARGET}" >/dev/null 2>&1 || true
+fi
+
+SIZE="$(du -h "${TARGET}" | awk '{print $1}')"
+echo "Installed: ${TARGET} (${SIZE})"
 "${TARGET}" --version

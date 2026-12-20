@@ -3,6 +3,7 @@ package ssh
 import (
 	"context"
 	"fmt"
+	"image/color"
 	"io"
 	"os"
 	"strings"
@@ -53,6 +54,66 @@ func (sel ScreenSelection) bounds(w, h int) (int, int, int, int) {
 	return x0, y0, x1, y1
 }
 
+// GlobalSelection is a stream text selection spanning both scrollback history
+// and the live PTY screen. Line 0..sbLen-1 are scrollback lines; sbLen..sbLen+h-1
+// are live screen rows.
+type GlobalSelection struct {
+	Active  bool
+	AnchorX int
+	AnchorL int
+	EndX    int
+	EndL    int
+}
+
+func (g GlobalSelection) ordered(w, totalLines int) (startL, startX, endL, endX int, ok bool) {
+	if !g.Active || w <= 0 || totalLines <= 0 {
+		return 0, 0, 0, 0, false
+	}
+	al, ax := g.AnchorL, g.AnchorX
+	el, ex := g.EndL, g.EndX
+	if al < 0 {
+		al = 0
+	} else if al >= totalLines {
+		al = totalLines - 1
+	}
+	if el < 0 {
+		el = 0
+	} else if el >= totalLines {
+		el = totalLines - 1
+	}
+	if ax < 0 {
+		ax = 0
+	} else if ax >= w {
+		ax = w - 1
+	}
+	if ex < 0 {
+		ex = 0
+	} else if ex >= w {
+		ex = w - 1
+	}
+	if el < al || (el == al && ex < ax) {
+		return el, ex, al, ax, true
+	}
+	return al, ax, el, ex, true
+}
+
+func (g GlobalSelection) lineRange(lineIdx, w, totalLines int) (x0, x1 int, hit bool) {
+	sl, sx, el, ex, ok := g.ordered(w, totalLines)
+	if !ok || lineIdx < sl || lineIdx > el {
+		return 0, 0, false
+	}
+	if sl == el {
+		return sx, ex, true
+	}
+	if lineIdx == sl {
+		return sx, w - 1, true
+	}
+	if lineIdx == el {
+		return 0, ex, true
+	}
+	return 0, w - 1, true
+}
+
 // TermSession wraps an authenticated SSH PTY shell session paired with a
 // pure-Go VT emulator and bounded scrollback buffer.
 type TermSession struct {
@@ -63,6 +124,9 @@ type TermSession struct {
 	stdin          io.WriteCloser
 	transcript     *os.File
 	transcriptPath string
+
+	mouseTracker  MouseTracker
+	themeResetSGR string
 
 	ctx       context.Context
 	cancel    context.CancelFunc
@@ -236,6 +300,7 @@ func (s *TermSession) startLoops(stdoutPipe, stderrPipe io.Reader) {
 			if n > 0 {
 				chunk := buf[:n]
 				s.mu.Lock()
+				s.mouseTracker.Feed(chunk)
 				if s.emu != nil && !s.closed {
 					_, _ = s.emu.Write(chunk)
 				}
@@ -283,6 +348,95 @@ func (s *TermSession) Done() <-chan error {
 // TranscriptPath returns the path to the recorded session transcript (or empty string).
 func (s *TermSession) TranscriptPath() string {
 	return s.transcriptPath
+}
+
+// MouseMode returns the active remote mouse tracking mode (0, 1000, 1002, or 1003).
+func (s *TermSession) MouseMode() int {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.mouseTracker.MouseMode()
+}
+
+// IsAltScreen reports whether the remote application is using the alternate screen buffer.
+func (s *TermSession) IsAltScreen() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.emu != nil && s.emu.IsAltScreen() {
+		return true
+	}
+	return s.mouseTracker.IsAltScreen()
+}
+
+// ScrollbackLen returns the current number of scrollback lines (0 in alt-screen).
+func (s *TermSession) ScrollbackLen() int {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.emu == nil || s.emu.IsAltScreen() {
+		return 0
+	}
+	if sb := s.emu.Scrollback(); sb != nil {
+		return sb.Len()
+	}
+	return 0
+}
+
+// Size returns the current (cols, rows) of the VT emulator.
+func (s *TermSession) Size() (int, int) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.emu == nil {
+		return 0, 0
+	}
+	return s.emu.Width(), s.emu.Height()
+}
+
+// ApplyTheme configures the VT emulator's default FG/BG and 16-color ANSI palette
+// so OSC 4/10/11 queries (used by opencode, agy, nvim, etc.) and default cells
+// match the selected theme seamlessly.
+func (s *TermSession) ApplyTheme(fg, bg color.RGBA, ansi16 [16]color.RGBA) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.themeResetSGR = fmt.Sprintf("\x1b[38;2;%d;%d;%dm\x1b[48;2;%d;%d;%dm", fg.R, fg.G, fg.B, bg.R, bg.G, bg.B)
+	if s.emu == nil || s.closed {
+		return
+	}
+	s.emu.SetForegroundColor(fg)
+	s.emu.SetBackgroundColor(bg)
+	for i := 0; i < len(ansi16); i++ {
+		s.emu.SetIndexedColor(i, ansi16[i])
+	}
+}
+
+// SendMouse encodes and forwards a mouse event to the remote PTY when mouse
+// tracking mode is enabled (1000/1002/1003 + optional 1006 SGR).
+// Returns true if the event was forwarded to the remote application.
+func (s *TermSession) SendMouse(msg tea.MouseMsg) bool {
+	s.mu.RLock()
+	if s.emu == nil || s.closed {
+		s.mu.RUnlock()
+		return false
+	}
+	cols, rows := s.emu.Width(), s.emu.Height()
+	seq := s.mouseTracker.EncodeMouse(msg, cols, rows)
+	s.mu.RUnlock()
+	if len(seq) == 0 {
+		return false
+	}
+	s.SendRawBytes(seq)
+	return true
+}
+
+// SendRawBytes queues raw bytes to the remote SSH PTY stdin without blocking.
+func (s *TermSession) SendRawBytes(data []byte) {
+	if len(data) == 0 {
+		return
+	}
+	payload := make([]byte, len(data))
+	copy(payload, data)
+	select {
+	case s.stdinCh <- payload:
+	default:
+	}
 }
 
 // Resize resizes both the local VT emulator and the remote SSH PTY.
@@ -474,6 +628,98 @@ func (s *TermSession) Render(scrollOffset int, showCursor bool) (string, int, in
 	return s.RenderWithSelection(scrollOffset, showCursor, ScreenSelection{})
 }
 
+// SelectedGlobalText extracts stream-selected plain text across scrollback
+// history and the live screen buffer.
+func (s *TermSession) SelectedGlobalText(sel GlobalSelection) string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	if s.emu == nil || !sel.Active {
+		return ""
+	}
+	w, h := s.emu.Width(), s.emu.Height()
+	sb := s.emu.Scrollback()
+	sbLen := 0
+	if sb != nil && !s.emu.IsAltScreen() {
+		sbLen = sb.Len()
+	}
+	total := sbLen + h
+	sl, _, el, _, ok := sel.ordered(w, total)
+	if !ok {
+		return ""
+	}
+
+	lines := make([]string, 0, el-sl+1)
+	for gIdx := sl; gIdx <= el; gIdx++ {
+		x0, x1, hit := sel.lineRange(gIdx, w, total)
+		if !hit {
+			continue
+		}
+		var b strings.Builder
+		for x := x0; x <= x1; x++ {
+			c := s.cellAtGlobal(sb, sbLen, x, gIdx)
+			if c != nil && c.Content != "" {
+				b.WriteString(c.Content)
+			} else if c != nil && c.Width == 0 {
+				// Continuation cell of a wide rune.
+				continue
+			} else {
+				b.WriteByte(' ')
+			}
+		}
+		lines = append(lines, strings.TrimRight(b.String(), " "))
+	}
+	return strings.Join(lines, "\n")
+}
+
+// AllText returns the plain text of the entire scrollback buffer plus live screen.
+func (s *TermSession) AllText() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	if s.emu == nil {
+		return ""
+	}
+	w, h := s.emu.Width(), s.emu.Height()
+	sb := s.emu.Scrollback()
+	sbLen := 0
+	if sb != nil && !s.emu.IsAltScreen() {
+		sbLen = sb.Len()
+	}
+	total := sbLen + h
+	lines := make([]string, 0, total)
+	for gIdx := 0; gIdx < total; gIdx++ {
+		var b strings.Builder
+		for x := 0; x < w; x++ {
+			c := s.cellAtGlobal(sb, sbLen, x, gIdx)
+			if c != nil && c.Content != "" {
+				b.WriteString(c.Content)
+			} else if c != nil && c.Width == 0 {
+				continue
+			} else {
+				b.WriteByte(' ')
+			}
+		}
+		lines = append(lines, strings.TrimRight(b.String(), " "))
+	}
+	return strings.TrimRight(strings.Join(lines, "\n"), "\n")
+}
+
+func (s *TermSession) cellAtGlobal(sb *vt.Scrollback, sbLen, x, gIdx int) *uv.Cell {
+	if gIdx < sbLen && sb != nil {
+		line := sb.Line(gIdx)
+		if line != nil && x >= 0 && x < len(line) {
+			return line.At(x)
+		}
+		return nil
+	}
+	ly := gIdx - sbLen
+	if ly >= 0 && ly < s.emu.Height() {
+		return s.emu.CellAt(x, ly)
+	}
+	return nil
+}
+
 // RenderWithSelection behaves like Render and additionally highlights the
 // selected cells (if any) so mouse selection is visible to the user.
 func (s *TermSession) RenderWithSelection(scrollOffset int, showCursor bool, sel ScreenSelection) (string, int, int) {
@@ -518,7 +764,7 @@ func (s *TermSession) RenderWithSelection(scrollOffset int, showCursor bool, sel
 				liveLines[pos.Y] = s.renderCursorLine(pos.Y, pos.X, w)
 			}
 		}
-		return strings.Join(liveLines[:h], "\n"), 0, sbLen
+		return s.applyThemeToFrame(liveLines[:h]), 0, sbLen
 	}
 
 	startGlobal := sbLen - scrollOffset
@@ -540,7 +786,113 @@ func (s *TermSession) RenderWithSelection(scrollOffset int, showCursor bool, sel
 			}
 		}
 	}
-	return strings.Join(out, "\n"), scrollOffset, sbLen
+	return s.applyThemeToFrame(out), scrollOffset, sbLen
+}
+
+// RenderWithGlobalSelection renders the terminal frame at scrollOffset lines above
+// live bottom, highlighting any stream selection spanning scrollback and live screen.
+func (s *TermSession) RenderWithGlobalSelection(scrollOffset int, showCursor bool, sel GlobalSelection) (string, int, int) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	if s.emu == nil {
+		return "", 0, 0
+	}
+
+	h := s.emu.Height()
+	w := s.emu.Width()
+	sb := s.emu.Scrollback()
+	sbLen := 0
+	if sb != nil && !s.emu.IsAltScreen() {
+		sbLen = sb.Len()
+	}
+
+	if scrollOffset < 0 {
+		scrollOffset = 0
+	}
+	if scrollOffset > sbLen {
+		scrollOffset = sbLen
+	}
+
+	total := sbLen + h
+	startGlobal := sbLen - scrollOffset
+	liveRendered := strings.ReplaceAll(s.emu.Render(), "\r\n", "\n")
+	liveLines := strings.Split(liveRendered, "\n")
+	for len(liveLines) < h {
+		liveLines = append(liveLines, "")
+	}
+
+	curPos := s.emu.CursorPosition()
+	drawCursor := scrollOffset == 0 && showCursor && !s.emu.CursorHidden() &&
+		curPos.Y >= 0 && curPos.Y < h && curPos.X >= 0 && curPos.X < w
+
+	out := make([]string, 0, h)
+	for i := 0; i < h; i++ {
+		gIdx := startGlobal + i
+		x0, x1, hasSel := sel.lineRange(gIdx, w, total)
+		isCurRow := drawCursor && gIdx == sbLen+curPos.Y
+
+		if hasSel || isCurRow {
+			curX := -1
+			if isCurRow {
+				curX = curPos.X
+			}
+			out = append(out, s.renderGlobalStyledLine(sb, sbLen, gIdx, w, hasSel, x0, x1, curX))
+			continue
+		}
+
+		if gIdx < sbLen && sb != nil {
+			if line := sb.Line(gIdx); line != nil {
+				out = append(out, line.Render())
+			} else {
+				out = append(out, "")
+			}
+		} else {
+			ly := gIdx - sbLen
+			if ly >= 0 && ly < len(liveLines) {
+				out = append(out, liveLines[ly])
+			} else {
+				out = append(out, "")
+			}
+		}
+	}
+	return s.applyThemeToFrame(out), scrollOffset, sbLen
+}
+
+func (s *TermSession) renderGlobalStyledLine(sb *vt.Scrollback, sbLen, gIdx, width int, hasSel bool, x0, x1, curX int) string {
+	line := make(uv.Line, width)
+	for x := 0; x < width; x++ {
+		if c := s.cellAtGlobal(sb, sbLen, x, gIdx); c != nil && !c.IsZero() {
+			line[x] = *c.Clone()
+		} else {
+			line[x] = uv.EmptyCell
+		}
+		reverse := (hasSel && x >= x0 && x <= x1) || (curX >= 0 && x == curX)
+		if reverse {
+			c := line[x]
+			if c.Content == "" {
+				c.Content = " "
+				c.Width = 1
+			}
+			c.Style.Attrs ^= uv.AttrReverse
+			line[x] = c
+		}
+	}
+	return line.Render()
+}
+
+func (s *TermSession) applyThemeToFrame(lines []string) string {
+	if s.themeResetSGR == "" {
+		return strings.Join(lines, "\n")
+	}
+	rst := s.themeResetSGR
+	out := make([]string, len(lines))
+	for i, l := range lines {
+		replaced := strings.ReplaceAll(l, "\x1b[0m", "\x1b[0m"+rst)
+		replaced = strings.ReplaceAll(replaced, "\x1b[m", "\x1b[m"+rst)
+		out[i] = rst + replaced + "\x1b[0m"
+	}
+	return strings.Join(out, "\n")
 }
 
 func (s *TermSession) renderCursorLine(y, curX, width int) string {

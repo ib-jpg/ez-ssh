@@ -5,6 +5,19 @@ All notable changes to `ez-ssh` will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.0] - 2026-12-20
+
+### Added
+- Dynamic Termius-inspired theme system with 9 curated dark & light palettes (`Catppuccin Mocha`, `Catppuccin Latte`, `Tokyo Night`, `Nord Frost`, `One Dark Pro`, `Dracula Soft`, `Gruvbox Warm`, `Everforest`, `Solarized Light`), live preview picker (`Alt+T`, `T`, or top-bar `Theme` pill), terminal OSC 4/10/11 palette syncing, and JSON persistence.
+- Password visibility toggle (`Ctrl+R` show/hide) in Host modal, Keychain modal, Generate Key modal, and Auth Failed card, plus password reveal (`p` or click) in Host Details and Keychain Inspector.
+- Full scrollback-aware stream text selection with mouse-wheel scrolling and edge auto-scroll during drag, plus `Alt+A` to copy entire session history.
+- Ultra-light build & release optimization (`-trimpath`, `-ldflags="-s -w -buildid="`, `debug.SetGCPercent(60)`, UPX LZMA compression for Linux binaries, and `Makefile` with `build-tiny`).
+
+### Fixed
+- Forward DECSET mouse events (`?1000`/`?1002`/`?1003`/`?1006` SGR & legacy X10) to nested TUI apps (`opencode`, `agy`, `vim`, `htop`, `tmux`) instead of hijacking clicks as copy; hold `Shift` + drag for local selection.
+- Ignore spurious clicks on terminal breathing-room gap rows and translate wheel scroll to arrow keys in alt-screen apps without mouse reporting.
+- Responsive adaptive sidebar width, Host Details breakpoint, SFTP toolbar compaction, and Host card hitbox alignment (`curY`).
+
 ## [1.0.1] - 2026-11-26
 
 ### Fixed

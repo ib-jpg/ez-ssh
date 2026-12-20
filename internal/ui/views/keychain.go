@@ -69,6 +69,8 @@ type KeychainView struct {
 	inUsername     textinput.Model
 	inPrivPath     textinput.Model
 	inSecret       textinput.Model
+	showSecret     bool
+	savedPwPreview string
 
 	// Generate SSH Key modal
 	genOpen       bool
@@ -81,6 +83,11 @@ type KeychainView struct {
 	inGenName     textinput.Model
 	inGenFilename textinput.Model
 	inGenPass     textinput.Model
+	showGenPass   bool
+
+	// Inspector password reveal state
+	revealInspectorPw  bool
+	revealInspectorFor int64
 
 	// Host picker for ssh-copy-id
 	pickHostOpen bool
@@ -282,6 +289,16 @@ func (v *KeychainView) Update(msg tea.Msg) tea.Cmd {
 			return v.copyPublicKey()
 		case "s":
 			return v.openCopyIDPicker()
+		case "p":
+			if it, ok := v.selected(); ok && len(it.SecretEnc) > 0 {
+				if v.revealInspectorPw && v.revealInspectorFor == it.ID {
+					v.revealInspectorPw = false
+					v.revealInspectorFor = 0
+				} else {
+					v.revealInspectorPw = true
+					v.revealInspectorFor = it.ID
+				}
+			}
 		case "d":
 			if it, ok := v.selected(); ok {
 				v.deleteTargetID = it.ID
@@ -331,7 +348,12 @@ func (v *KeychainView) moveCursor(delta int) {
 		v.cursor = 0
 		return
 	}
-	v.cursor = clampInt(v.cursor+delta, 0, len(v.filtered)-1)
+	next := clampInt(v.cursor+delta, 0, len(v.filtered)-1)
+	if next != v.cursor {
+		v.revealInspectorPw = false
+		v.revealInspectorFor = 0
+	}
+	v.cursor = next
 }
 
 func (v *KeychainView) executeDelete() tea.Cmd {
@@ -455,6 +477,9 @@ func (v *KeychainView) openNewModal() tea.Cmd {
 	v.inPrivPath.SetValue("~/.ssh/id_ed25519")
 	v.inSecret.SetValue("")
 	v.inSecret.Placeholder = "password or passphrase"
+	v.inSecret.EchoMode = textinput.EchoPassword
+	v.showSecret = false
+	v.savedPwPreview = ""
 	v.syncModalFocus()
 	return nil
 }
@@ -474,6 +499,9 @@ func (v *KeychainView) openEditModal() tea.Cmd {
 	v.inUsername.SetValue(it.Username)
 	v.inPrivPath.SetValue(it.PrivateKeyPath)
 	v.inSecret.SetValue("")
+	v.inSecret.EchoMode = textinput.EchoPassword
+	v.showSecret = false
+	v.savedPwPreview = ""
 	if len(it.SecretEnc) > 0 {
 		v.inSecret.Placeholder = "(leave blank to keep existing)"
 	} else {
@@ -526,6 +554,20 @@ func (v *KeychainView) updateModal(msg tea.KeyMsg) tea.Cmd {
 		return nil
 	case "ctrl+s", "enter":
 		return v.saveModal()
+	case "ctrl+r":
+		v.showSecret = !v.showSecret
+		if v.showSecret {
+			v.inSecret.EchoMode = textinput.EchoNormal
+			if v.editingID > 0 && len(v.existingSecret) > 0 && v.inSecret.Value() == "" && v.vault != nil {
+				if dec, err := v.vault.Decrypt(v.existingSecret); err == nil {
+					v.savedPwPreview = dec
+				}
+			}
+		} else {
+			v.inSecret.EchoMode = textinput.EchoPassword
+			v.savedPwPreview = ""
+		}
+		return nil
 	}
 
 	if cur == kfType {
@@ -637,6 +679,8 @@ func (v *KeychainView) openGenModal() tea.Cmd {
 	v.inGenName.SetValue("")
 	v.inGenFilename.SetValue("id_ed25519_key")
 	v.inGenPass.SetValue("")
+	v.inGenPass.EchoMode = textinput.EchoPassword
+	v.showGenPass = false
 	v.syncGenFocus()
 	return nil
 }
@@ -674,6 +718,14 @@ func (v *KeychainView) updateGenModal(msg tea.KeyMsg) tea.Cmd {
 		return nil
 	case "ctrl+s", "enter":
 		return v.startKeyGen()
+	case "ctrl+r":
+		v.showGenPass = !v.showGenPass
+		if v.showGenPass {
+			v.inGenPass.EchoMode = textinput.EchoNormal
+		} else {
+			v.inGenPass.EchoMode = textinput.EchoPassword
+		}
+		return nil
 	}
 
 	if v.genFocus == gfAlgo {
@@ -815,7 +867,17 @@ func (v *KeychainView) ViewInspector(w, h int) string {
 
 	secStatus := theme.StatusStopped.Background(theme.Mantle).Render("None")
 	if len(it.SecretEnc) > 0 {
-		secStatus = theme.StatusActive.Background(theme.Mantle).Render("Encrypted (AES-256-GCM)")
+		if v.revealInspectorPw && v.revealInspectorFor == it.ID && v.vault != nil {
+			if dec, err := v.vault.Decrypt(it.SecretEnc); err == nil {
+				secStatus = theme.InspectorValue.Bold(true).Render(dec) +
+					theme.InspectorMuted.Render("  [p] Hide")
+			} else {
+				secStatus = theme.StatusError.Background(theme.Mantle).Render("Decrypt error")
+			}
+		} else {
+			secStatus = theme.StatusActive.Background(theme.Mantle).Render("••••••••") +
+				theme.InspectorMuted.Render("  [p] Show")
+		}
 	}
 
 	lines := []string{
@@ -868,12 +930,13 @@ func (v *KeychainView) ViewModal(fullW, fullH int) string {
 			v.renderGenRow(gfAlgo, "Algorithm", theme.ActionPill.Render(algoLabel)),
 			v.renderGenRow(gfFilename, "Filename*", RenderCleanTextInput(&v.inGenFilename, inW, theme.Base)),
 			v.renderGenRow(gfPassphrase, "Passphrase", RenderCleanTextInput(&v.inGenPass, inW, theme.Base)),
+			theme.InputHint.Render("Toggle passphrase visibility: Ctrl+R"),
 			theme.InputHint.Render("Saved to: " + filepath.Join(v.sshDir, strings.TrimSpace(v.inGenFilename.Value()))),
 		}
 		if v.genErr != "" {
 			rows = append(rows, "", theme.StatusError.Render("✖ "+v.genErr))
 		}
-		footer := theme.InputHint.Render("[Tab/↑↓] Field  [←/→] Algorithm  [Enter] Generate  [Esc] Cancel")
+		footer := theme.InputHint.Render("[Tab/↑↓] Field  [Ctrl+R] Show/Hide  [←/→] Algo  [Enter] Gen  [Esc] Cancel")
 		return components.RenderModal(fullW, fullH, "Generate New SSH Key", strings.Join(rows, "\n"), footer, 66)
 	}
 	if !v.modalOpen {
@@ -914,13 +977,21 @@ func (v *KeychainView) ViewModal(fullW, fullH int) string {
 			if v.itemType == db.KeychainSSHKey {
 				label = "Passphrase"
 			}
-			rows = append(rows, lbl(label)+RenderCleanTextInput(&v.inSecret, inW, theme.Base))
+			toggle := " [Show]"
+			if v.showSecret {
+				toggle = " [Hide]"
+			}
+			rows = append(rows, lbl(label)+RenderCleanTextInput(&v.inSecret, maxInt(8, inW-lipgloss.Width(toggle)), theme.Base)+
+				lipgloss.NewStyle().Foreground(theme.Blue).Background(theme.Base).Render(toggle))
+			if v.showSecret && v.editingID > 0 && len(v.existingSecret) > 0 && v.inSecret.Value() == "" && v.savedPwPreview != "" {
+				rows = append(rows, lbl("Saved")+lipgloss.NewStyle().Foreground(theme.Yellow).Background(theme.Base).Bold(true).Render(v.savedPwPreview))
+			}
 		}
 	}
 	if v.formErr != "" {
 		rows = append(rows, "", theme.StatusError.Render("✖ "+v.formErr))
 	}
-	footer := theme.InputHint.Render("[Tab/↑↓] Field  [←/→] Type  [Enter] Save  [Esc] Cancel")
+	footer := theme.InputHint.Render("[Tab/↑↓] Field  [Ctrl+R] Show/Hide  [←/→] Type  [Enter] Save  [Esc] Cancel")
 	return components.RenderModal(fullW, fullH, title, strings.Join(rows, "\n"), footer, 64)
 }
 
@@ -940,6 +1011,7 @@ func (v *KeychainView) Hints() []components.KeyHint {
 		{Key: "n", Desc: "New"},
 		{Key: "g", Desc: "Gen Key"},
 		{Key: "e", Desc: "Edit"},
+		{Key: "p", Desc: "Reveal"},
 		{Key: "c", Desc: "Copy PubKey"},
 		{Key: "s", Desc: "ssh-copy-id"},
 		{Key: "d", Desc: "Delete"},

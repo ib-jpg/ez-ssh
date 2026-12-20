@@ -10,7 +10,7 @@ export CGO_ENABLED=0
 override_dh_auto_build:
 	MOD_FLAG=""; if [ -d vendor ]; then MOD_FLAG="-mod=vendor"; fi; \
 	GOCACHE="$(CURDIR)/.gocache" go build $$MOD_FLAG -trimpath \
-		-ldflags="-s -w -X main.version=$(DEB_VERSION_UPSTREAM)" \
+		-ldflags="-s -w -buildid= -X main.version=$(DEB_VERSION_UPSTREAM)" \
 		-o ez-ssh ./cmd/ez-ssh
 
 override_dh_auto_test:

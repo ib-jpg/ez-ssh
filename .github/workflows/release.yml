@@ -27,6 +27,9 @@ jobs:
       - name: Run tests before release
         run: go test ./...
 
+      - name: Install UPX for ultra-light Linux binaries
+        run: sudo apt-get update && sudo apt-get install -y upx-ucl
+
       - name: Run GoReleaser
         uses: goreleaser/goreleaser-action@v6
         with:

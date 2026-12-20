@@ -1,3 +1,14 @@
+ez-ssh (1.1.0-1) unstable; urgency=medium
+
+  * Add Termius-inspired dynamic themes (UI + terminal) with live preview.
+  * Add password show/hide toggles across modals and inspectors.
+  * Fix nested TUI mouse forwarding (opencode, agy, vim, htop, tmux).
+  * Add full scrollback-aware drag selection and copy all history.
+  * Improve responsive layout on resize and fix Host card click hitboxes.
+  * Optimize binary size (UPX LZMA on Linux, stripped buildid) and lean GC.
+
+ -- Ibrahim Irsyad <ibrairsyd0406@gmail.com>  Sun, 20 Dec 2026 17:32:00 +0700
+
 ez-ssh (1.0.1-1) unstable; urgency=medium
 
   * Treat SSH_MSG_USERAUTH_FAILURE (type 51) as authentication failure.

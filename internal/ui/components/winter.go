@@ -17,7 +17,7 @@ type snowflake struct {
 	col   int
 	row   int
 	glyph rune
-	color lipgloss.Color
+	tone  int // 0=Sky, 1=Overlay1, 2=Text
 	speed int
 	drift int
 }
@@ -32,15 +32,26 @@ type WinterWidget struct {
 func NewWinterWidget() WinterWidget {
 	return WinterWidget{
 		flakes: []snowflake{
-			{col: 1, row: 0, glyph: '❄', color: theme.Sky, speed: 1, drift: 0},
-			{col: 5, row: 2, glyph: '·', color: theme.Overlay1, speed: 1, drift: 1},
-			{col: 9, row: 1, glyph: '*', color: theme.Text, speed: 1, drift: 0},
-			{col: 13, row: 3, glyph: '•', color: theme.Sky, speed: 2, drift: -1},
-			{col: 16, row: 0, glyph: '❄', color: theme.Text, speed: 1, drift: 0},
-			{col: 3, row: 4, glyph: '·', color: theme.Overlay1, speed: 1, drift: 1},
-			{col: 11, row: 2, glyph: '•', color: theme.Text, speed: 2, drift: 0},
-			{col: 7, row: 0, glyph: '*', color: theme.Sky, speed: 1, drift: -1},
+			{col: 1, row: 0, glyph: '❄', tone: 0, speed: 1, drift: 0},
+			{col: 5, row: 2, glyph: '·', tone: 1, speed: 1, drift: 1},
+			{col: 9, row: 1, glyph: '*', tone: 2, speed: 1, drift: 0},
+			{col: 13, row: 3, glyph: '•', tone: 0, speed: 2, drift: -1},
+			{col: 16, row: 0, glyph: '❄', tone: 2, speed: 1, drift: 0},
+			{col: 3, row: 4, glyph: '·', tone: 1, speed: 1, drift: 1},
+			{col: 11, row: 2, glyph: '•', tone: 2, speed: 2, drift: 0},
+			{col: 7, row: 0, glyph: '*', tone: 0, speed: 1, drift: -1},
 		},
+	}
+}
+
+func flakeColor(tone int) lipgloss.Color {
+	switch tone {
+	case 1:
+		return theme.Overlay1
+	case 2:
+		return theme.Text
+	default:
+		return theme.Sky
 	}
 }
 
@@ -95,24 +106,30 @@ func (w WinterWidget) View(outerW, outerH int) string {
 		skyH = 0
 	}
 
-	// 2. Falling snow rows
+	// 2. Falling snow rows (zero map allocation per frame)
+	skyMod := maxIntW(1, skyH)
 	for r := 0; r < skyH; r++ {
-		rowParticles := make(map[int]snowflake)
-		for _, f := range w.flakes {
-			fy := ((f.row % maxIntW(1, skyH)) + maxIntW(1, skyH)) % maxIntW(1, skyH)
-			if fy == r {
-				fx := ((f.col % innerW) + innerW) % innerW
-				rowParticles[fx] = f
-			}
-		}
 		var sb strings.Builder
 		runStart := 0
 		for c := 0; c < innerW; c++ {
-			if fl, ok := rowParticles[c]; ok {
+			var hit *snowflake
+			for i := range w.flakes {
+				f := &w.flakes[i]
+				fy := ((f.row % skyMod) + skyMod) % skyMod
+				if fy != r {
+					continue
+				}
+				fx := ((f.col % innerW) + innerW) % innerW
+				if fx == c {
+					hit = f
+					break
+				}
+			}
+			if hit != nil {
 				if c > runStart {
 					sb.WriteString(theme.SpaceBg(theme.Base, c-runStart))
 				}
-				sb.WriteString(baseBg.Foreground(fl.color).Render(string(fl.glyph)))
+				sb.WriteString(baseBg.Foreground(flakeColor(hit.tone)).Render(string(hit.glyph)))
 				runStart = c + 1
 			}
 		}

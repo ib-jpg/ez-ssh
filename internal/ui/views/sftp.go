@@ -1041,17 +1041,32 @@ func (v *SFTPView) View(w, h int) string {
 }
 
 func (v *SFTPView) renderToolbar(w int) string {
-	title := theme.SectionTitle.Background(theme.Crust).Render("󰉋 SFTP Dual-Pane")
-	hiddenLabel := "Hidden: OFF"
+	titleText := "󰉋 SFTP Dual-Pane"
+	hiddenLabel := ". Hidden: OFF"
 	if v.showHidden {
-		hiddenLabel = "Hidden: ON"
+		hiddenLabel = ". Hidden: ON"
 	}
-	hiddenBtn := theme.SearchPill.Render(". " + hiddenLabel)
-	refreshBtn := theme.SearchPill.Render("↻ Refresh")
+	refreshLabel := "↻ Refresh"
 	hostLabel := "Select Host (c)"
 	if v.remoteHost != nil && v.client != nil {
 		hostLabel = "Host: " + v.remoteHost.Name
 	}
+	if w < 72 {
+		titleText = "󰉋 SFTP"
+		hiddenLabel = ". Off"
+		if v.showHidden {
+			hiddenLabel = ". On"
+		}
+		refreshLabel = "↻"
+		if v.remoteHost == nil || v.client == nil {
+			hostLabel = "Host (c)"
+		} else {
+			hostLabel = components.Truncate(v.remoteHost.Name, 14)
+		}
+	}
+	title := theme.SectionTitle.Background(theme.Crust).Render(titleText)
+	hiddenBtn := theme.SearchPill.Render(hiddenLabel)
+	refreshBtn := theme.SearchPill.Render(refreshLabel)
 	hostBtn := theme.ActionPill.Render(hostLabel)
 
 	right := hiddenBtn + theme.SpaceBg(theme.Crust, 1) + refreshBtn + theme.SpaceBg(theme.Crust, 1) + hostBtn
