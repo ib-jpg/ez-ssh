@@ -1,3 +1,13 @@
+ez-ssh (1.1.1-1) unstable; urgency=medium
+
+  * Fix modal right border overflow on OS Icon selector (use 1-cell chevrons).
+  * Brighten border/divider contrast and add clean footer spacing above hints.
+  * Clean bracket-free Ctrl+R · Show/Hide password visibility styling.
+  * Add ~/.ssh/config one-call alias connect and modal auto-fill (Tab/Ctrl+O).
+  * Wrap Host Details empty state and balance sidebar winter widget height.
+
+ -- Ibrahim Irsyad <ibrairsyd0406@gmail.com>  Sun, 20 Dec 2026 17:55:00 +0700
+
 ez-ssh (1.1.0-1) unstable; urgency=medium
 
   * Add Termius-inspired dynamic themes (UI + terminal) with live preview.

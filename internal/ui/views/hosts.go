@@ -89,10 +89,11 @@ type HostsView struct {
 	vault         *crypto.Vault
 	sshConfigPath string
 
-	all           []db.Host
-	filtered      []db.Host
-	keychains     []db.KeychainItem
-	activeHostIDs map[int64]bool
+	all            []db.Host
+	filtered       []db.Host
+	keychains      []db.KeychainItem
+	sshConfigHosts []ssh.ImportedHost
+	activeHostIDs  map[int64]bool
 
 	cursor        int
 	rowOffset     int
@@ -108,6 +109,7 @@ type HostsView struct {
 	searchConnectRect rect
 	toolbarRects      []rect
 	cardRects         []rect
+	sshCfgRects       []rect
 	actionRects       []rect
 
 	// Floating context dropdown menu
@@ -154,8 +156,8 @@ type HostsView struct {
 
 // NewHostsView constructs a HostsView backed by store and vault.
 func NewHostsView(store *db.Store, vault *crypto.Vault, sshConfigPath string) *HostsView {
-	si := NewStyledInput("Find a host or type user@hostname...", 96)
-	qt := NewStyledInput("user@hostname[:port]", 128)
+	si := NewStyledInput("Find host, ~/.ssh/config alias, or user@host...", 96)
+	qt := NewStyledInput("alias or user@hostname[:port]", 128)
 
 	v := &HostsView{
 		store:          store,
@@ -227,6 +229,7 @@ func (v *HostsView) Reload() error {
 	}
 	v.all = hosts
 	v.keychains = kcs
+	v.sshConfigHosts, _ = ssh.ParseSSHConfig(v.sshConfigPath)
 	v.applyFilter()
 	return nil
 }
@@ -346,6 +349,12 @@ func (v *HostsView) Update(msg tea.Msg) tea.Cmd {
 					v.searching = false
 					v.searchInput.Blur()
 					return func() tea.Msg { return OpenSessionMsg{Host: host} }
+				}
+				if ih, ok := v.findSSHConfigAlias(raw); ok {
+					v.searching = false
+					v.searchInput.Blur()
+					host, kc := v.buildHostFromSSHConfig(ih)
+					return func() tea.Msg { return OpenSessionMsg{Host: host, Keychain: kc} }
 				}
 				v.searchQuery = v.searchInput.Value()
 				v.searching = false
@@ -492,6 +501,15 @@ func (v *HostsView) HandleMouse(innerX, innerY int, button tea.MouseButton, doub
 				return v.importSSHConfig()
 			}
 			return nil
+		}
+	}
+
+	// Clickable detected ~/.ssh/config alias rows (shown when vault host list is empty)
+	for _, r := range v.sshCfgRects {
+		if r.contains(innerX, innerY) && r.id >= 0 && r.id < len(v.sshConfigHosts) {
+			ih := v.sshConfigHosts[r.id]
+			host, kc := v.buildHostFromSSHConfig(ih)
+			return func() tea.Msg { return OpenSessionMsg{Host: host, Keychain: kc} }
 		}
 	}
 
@@ -699,7 +717,81 @@ func (v *HostsView) connectSelectedOrAdHoc() tea.Cmd {
 	if host, ok := parseAdHocTarget(v.searchQuery); ok {
 		return func() tea.Msg { return OpenSessionMsg{Host: host} }
 	}
+	if ih, ok := v.findSSHConfigAlias(v.searchQuery); ok {
+		host, kc := v.buildHostFromSSHConfig(ih)
+		return func() tea.Msg { return OpenSessionMsg{Host: host, Keychain: kc} }
+	}
 	return v.connectSelected()
+}
+
+func (v *HostsView) findSSHConfigAlias(name string) (ssh.ImportedHost, bool) {
+	q := strings.ToLower(strings.TrimSpace(name))
+	if q == "" {
+		return ssh.ImportedHost{}, false
+	}
+	for _, ih := range v.sshConfigHosts {
+		if strings.ToLower(strings.TrimSpace(ih.Name)) == q {
+			return ih, true
+		}
+	}
+	return ssh.ImportedHost{}, false
+}
+
+func (v *HostsView) buildHostFromSSHConfig(ih ssh.ImportedHost) (db.Host, *db.KeychainItem) {
+	port := ih.Port
+	if port <= 0 {
+		port = 22
+	}
+	h := db.Host{
+		Name:      ih.Name,
+		Hostname:  ih.Hostname,
+		Port:      port,
+		Username:  ih.Username,
+		OSType:    "linux",
+		GroupName: "SSH Config",
+	}
+	if ih.IdentityFile != "" {
+		if st, err := os.Stat(ih.IdentityFile); err == nil && !st.IsDir() {
+			kc := &db.KeychainItem{
+				Name:           ih.Name + "-key",
+				Type:           db.KeychainSSHKey,
+				PrivateKeyPath: ih.IdentityFile,
+			}
+			return h, kc
+		}
+	}
+	return h, nil
+}
+
+func (v *HostsView) applySSHConfigToModal(ih ssh.ImportedHost) {
+	v.inHostname.SetValue(ih.Hostname)
+	if ih.Port > 0 {
+		v.inPort.SetValue(strconv.Itoa(ih.Port))
+	} else {
+		v.inPort.SetValue("22")
+	}
+	if ih.Username != "" {
+		v.inUsername.SetValue(ih.Username)
+	}
+	if ih.IdentityFile != "" {
+		if st, err := os.Stat(ih.IdentityFile); err == nil && !st.IsDir() {
+			v.authMode = hostAuthKeyPath
+			v.inKeyPath.SetValue(ih.IdentityFile)
+			return
+		}
+	}
+	v.authMode = hostAuthAgent
+}
+
+func (v *HostsView) sshConfigAliasNames() []string {
+	if len(v.sshConfigHosts) == 0 {
+		return nil
+	}
+	names := make([]string, 0, len(v.sshConfigHosts))
+	for _, ih := range v.sshConfigHosts {
+		names = append(names, ih.Name)
+	}
+	return names
 }
 
 func (v *HostsView) connectSelected() tea.Cmd {
@@ -843,18 +935,26 @@ func (v *HostsView) updateQuickTermModal(msg tea.KeyMsg) tea.Cmd {
 		return nil
 	case "enter":
 		raw := strings.TrimSpace(v.quickTermInput.Value())
-		host, ok := parseAdHocTarget(raw)
-		if !ok {
-			if raw == "" || strings.ContainsAny(raw, " \t") {
-				v.quickTermErr = "Enter target as user@hostname or user@hostname:port."
-				return nil
-			}
-			user := os.Getenv("USER")
-			if user == "" {
-				user = "root"
-			}
-			host = db.Host{Name: raw, Hostname: raw, Port: 22, Username: user, OSType: "linux"}
+		if host, ok := parseAdHocTarget(raw); ok {
+			v.quickTermOpen = false
+			v.quickTermInput.Blur()
+			return func() tea.Msg { return OpenSessionMsg{Host: host} }
 		}
+		if ih, ok := v.findSSHConfigAlias(raw); ok {
+			v.quickTermOpen = false
+			v.quickTermInput.Blur()
+			host, kc := v.buildHostFromSSHConfig(ih)
+			return func() tea.Msg { return OpenSessionMsg{Host: host, Keychain: kc} }
+		}
+		if raw == "" || strings.ContainsAny(raw, " \t") {
+			v.quickTermErr = "Enter alias from ~/.ssh/config or user@hostname[:port]."
+			return nil
+		}
+		user := os.Getenv("USER")
+		if user == "" {
+			user = "root"
+		}
+		host := db.Host{Name: raw, Hostname: raw, Port: 22, Username: user, OSType: "linux"}
 		v.quickTermOpen = false
 		v.quickTermInput.Blur()
 		return func() tea.Msg { return OpenSessionMsg{Host: host} }
@@ -1077,6 +1177,11 @@ func (v *HostsView) updateModal(msg tea.KeyMsg) tea.Cmd {
 		v.modalOpen = false
 		return nil
 	case "tab", "down":
+		if curField == hfName && v.editingID == 0 && strings.TrimSpace(v.inHostname.Value()) == "" {
+			if ih, ok := v.findSSHConfigAlias(v.inName.Value()); ok {
+				v.applySSHConfigToModal(ih)
+			}
+		}
 		v.formFocus = (v.formFocus + 1) % len(fields)
 		v.syncModalFocus()
 		return nil
@@ -1086,6 +1191,12 @@ func (v *HostsView) updateModal(msg tea.KeyMsg) tea.Cmd {
 		return nil
 	case "ctrl+s", "enter":
 		return v.saveModal()
+	case "ctrl+o":
+		if ih, ok := v.findSSHConfigAlias(v.inName.Value()); ok {
+			v.applySSHConfigToModal(ih)
+			v.formErr = ""
+			return nil
+		}
 	case "ctrl+r":
 		if v.authMode == hostAuthPassword {
 			v.togglePasswordVisibility()
@@ -1284,6 +1395,7 @@ func (v *HostsView) saveModal() tea.Cmd {
 // + 1px divider + Layer 1 Mantle Right Host Details Panel + Floating Context Dropdown.
 func (v *HostsView) ViewMain(w, h int) string {
 	v.cardRects = v.cardRects[:0]
+	v.sshCfgRects = v.sshCfgRects[:0]
 	v.actionRects = v.actionRects[:0]
 	v.toolbarRects = v.toolbarRects[:0]
 	v.menuItemRects = v.menuItemRects[:0]
@@ -1389,6 +1501,8 @@ func (v *HostsView) renderFullSearchBar(innerW int) string {
 	connectLabel := "Connect"
 	if _, isAdHoc := parseAdHocTarget(v.searchQuery); isAdHoc {
 		connectLabel = "Connect SSH"
+	} else if _, isAlias := v.findSSHConfigAlias(v.searchQuery); isAlias {
+		connectLabel = "Connect Alias"
 	}
 	connectPill := theme.ActionBarPrimaryPill.Render(connectLabel)
 	pillW := lipgloss.Width(connectPill)
@@ -1403,7 +1517,7 @@ func (v *HostsView) renderFullSearchBar(innerW int) string {
 		qText := components.Truncate(v.searchQuery, inputAvail)
 		leftPart = icon + lipgloss.NewStyle().Foreground(theme.Text).Background(theme.Base).Render(qText)
 	} else {
-		ph := components.Truncate("Find a host or type user@hostname...", inputAvail)
+		ph := components.Truncate("Find host, ~/.ssh/config alias, or user@host...", inputAvail)
 		leftPart = icon + lipgloss.NewStyle().Foreground(theme.Overlay1).Background(theme.Base).Render(ph)
 	}
 
@@ -1480,17 +1594,60 @@ func (v *HostsView) renderActionToolbar(innerW int) string {
 func (v *HostsView) renderCardGrid(gridW, gridH int) string {
 	if len(v.filtered) == 0 {
 		v.gridCols = 1
-		emptyMsg := "No hosts yet. Click [+ New Host] or press [n] to add, or [I] to import ~/.ssh/config."
+		rows := make([]string, gridH)
+		for i := 0; i < gridH; i++ {
+			rows[i] = theme.SpaceBg(theme.Crust, gridW)
+		}
+		emptyMsg := "No hosts yet. Click + New Host, press n to add, or I to import ~/.ssh/config."
 		if strings.TrimSpace(v.searchQuery) != "" || v.searching {
-			emptyMsg = "No hosts match your search. Press [Enter] on user@host to quick-connect."
+			emptyMsg = "No saved hosts match. Press Enter on a ~/.ssh/config alias or user@host to connect."
 		}
 		line := lipgloss.NewStyle().Foreground(theme.Overlay1).Background(theme.Crust).Render(
 			components.Truncate(emptyMsg, maxInt(4, gridW)),
 		)
-		rows := make([]string, gridH)
-		rows[0] = line + theme.SpaceBg(theme.Crust, maxInt(0, gridW-lipgloss.Width(line)))
-		for i := 1; i < gridH; i++ {
-			rows[i] = theme.SpaceBg(theme.Crust, gridW)
+		if gridH > 0 {
+			rows[0] = line + theme.SpaceBg(theme.Crust, maxInt(0, gridW-lipgloss.Width(line)))
+		}
+		// Offer one-click connect rows for aliases already defined in ~/.ssh/config.
+		if len(v.sshConfigHosts) > 0 && gridH >= 4 && strings.TrimSpace(v.searchQuery) == "" {
+			hdr := lipgloss.NewStyle().Foreground(theme.Blue).Background(theme.Crust).Bold(true).Render(
+				fmt.Sprintf("Detected in ~/.ssh/config (%d)", len(v.sshConfigHosts)),
+			) + lipgloss.NewStyle().Foreground(theme.Overlay1).Background(theme.Crust).Render("   click an alias to connect directly")
+			hdr = components.Truncate(hdr, maxInt(4, gridW))
+			rows[2] = hdr + theme.SpaceBg(theme.Crust, maxInt(0, gridW-lipgloss.Width(hdr)))
+			curRow := 3
+			for idx, ih := range v.sshConfigHosts {
+				if curRow >= gridH {
+					break
+				}
+				authHint := "agent"
+				if ih.IdentityFile != "" {
+					authHint = "key"
+				}
+				portSuffix := ""
+				if ih.Port > 0 && ih.Port != 22 {
+					portSuffix = fmt.Sprintf(":%d", ih.Port)
+				}
+				aliasTxt := lipgloss.NewStyle().Foreground(theme.Text).Background(theme.Base).Bold(true).Render(" " + ih.Name)
+				targetTxt := lipgloss.NewStyle().Foreground(theme.Subtext0).Background(theme.Base).Render(
+					fmt.Sprintf("   %s@%s%s", ih.Username, ih.Hostname, portSuffix),
+				)
+				authTxt := lipgloss.NewStyle().Foreground(theme.Green).Background(theme.Base).Render("   " + authHint + " ")
+				rowW := minInt(maxInt(28, gridW-2), 62)
+				content := components.Truncate(aliasTxt+targetTxt+authTxt, rowW)
+				if cw := lipgloss.Width(content); cw < rowW {
+					content += theme.SpaceBg(theme.Base, rowW-cw)
+				}
+				rows[curRow] = content + theme.SpaceBg(theme.Crust, maxInt(0, gridW-lipgloss.Width(content)))
+				v.sshCfgRects = append(v.sshCfgRects, rect{
+					id: idx,
+					x0: 1,
+					y0: 6 + curRow,
+					x1: 1 + rowW,
+					y1: 6 + curRow + 1,
+				})
+				curRow++
+			}
 		}
 		return strings.Join(rows, "\n")
 	}
@@ -1686,8 +1843,12 @@ func (v *HostsView) renderRightDetailsPanel(outerW, outerH, startX int) string {
 		rows := make([]string, outerH)
 		rows[0] = panelLine(hdrRow)
 		rows[1] = theme.SpaceBg(theme.Mantle, outerW)
-		rows[2] = panelLine(lipgloss.NewStyle().Foreground(theme.Overlay1).Background(theme.Mantle).Render("Select a host card to inspect details."))
-		for i := 3; i < outerH; i++ {
+		emptyStyle := lipgloss.NewStyle().Foreground(theme.Overlay1).Background(theme.Mantle)
+		rows[2] = panelLine(emptyStyle.Render("Select a host card to"))
+		if outerH > 3 {
+			rows[3] = panelLine(emptyStyle.Render("inspect its details."))
+		}
+		for i := 4; i < outerH; i++ {
 			rows[i] = theme.SpaceBg(theme.Mantle, outerW)
 		}
 		return strings.Join(rows, "\n")
@@ -1744,9 +1905,9 @@ func (v *HostsView) renderRightDetailsPanel(outerW, outerH, startX int) string {
 	if secret, hasSecret := v.hostPasswordValue(item); hasSecret {
 		passLineInBox3 = len(box3Lines)
 		if v.revealInspectorPw && v.revealInspectorFor == item.ID && secret != "" {
-			box3Lines = append(box3Lines, mcKV("Pass", secret+"  [p Hide]"))
+			box3Lines = append(box3Lines, mcKV("Pass", secret+"   p · Hide"))
 		} else {
-			box3Lines = append(box3Lines, mcKV("Pass", "••••••••  [p Show]"))
+			box3Lines = append(box3Lines, mcKV("Pass", "••••••••   p · Show"))
 		}
 	}
 	box3Lines = append(box3Lines, mcKV("Record", recStr+" · "+HumanTimeAgo(item.LastConnectedAt)))
@@ -1877,8 +2038,13 @@ func (v *HostsView) ViewModal(fullW, fullH int) string {
 	if v.quickTermOpen {
 		w := minInt(48, maxInt(20, fullW-14))
 		inputRow := RenderRoundedInputBox(&v.quickTermInput, w, true, theme.Mantle, theme.Base)
-		body := lipgloss.NewStyle().Foreground(theme.Subtext0).Background(theme.Base).Render("Enter ad-hoc SSH destination (user@host[:port]):") +
+		body := lipgloss.NewStyle().Foreground(theme.Subtext0).Background(theme.Base).Render("Enter ~/.ssh/config alias or user@host[:port]:") +
 			"\n\n" + inputRow
+		if names := v.sshConfigAliasNames(); len(names) > 0 {
+			aliasList := components.Truncate(strings.Join(names, ", "), maxInt(12, w-12))
+			body += "\n\n" + lipgloss.NewStyle().Foreground(theme.Overlay1).Background(theme.Base).Render("Detected: ") +
+				lipgloss.NewStyle().Foreground(theme.Blue).Background(theme.Base).Render(aliasList)
+		}
 		if v.quickTermErr != "" {
 			body += "\n\n" + lipgloss.NewStyle().Foreground(theme.Red).Background(theme.Base).Render("✖ "+v.quickTermErr)
 		}
@@ -1896,7 +2062,7 @@ func (v *HostsView) renderHostModal(fullW, fullH int) string {
 		return ""
 	}
 
-	outerW := minInt(64, fullW-2)
+	outerW := minInt(66, fullW-2)
 	if outerW < 26 {
 		outerW = fullW
 	}
@@ -1960,10 +2126,21 @@ func (v *HostsView) renderHostModal(fullW, fullH int) string {
 	}
 	var blocks []formBlock
 
-	// Row 1: Name (full width)
-	b1 := fieldLbl(hfName, "Name *", contentW) + "\n" +
-		RenderRoundedInputBox(&v.inName, contentW, focusedField == hfName, theme.Base, theme.Mantle)
-	blocks = append(blocks, formBlock{fields: []int{hfName}, lines: strings.Split(b1, "\n")})
+	// Row 1: Name (full width) + optional ~/.ssh/config alias hint
+	b1Lines := []string{
+		fieldLbl(hfName, "Name *", contentW),
+	}
+	b1Lines = append(b1Lines, strings.Split(RenderRoundedInputBox(&v.inName, contentW, focusedField == hfName, theme.Base, theme.Mantle), "\n")...)
+	if v.editingID == 0 && len(v.sshConfigHosts) > 0 && fullH >= 28 {
+		if ih, matched := v.findSSHConfigAlias(v.inName.Value()); matched {
+			hintTxt := components.Truncate(fmt.Sprintf("Matched ~/.ssh/config: %s@%s  •  Tab or Ctrl+O to auto-fill", ih.Username, ih.Hostname), contentW)
+			b1Lines = append(b1Lines, padMantle(lipgloss.NewStyle().Foreground(theme.Green).Background(theme.Mantle).Render(hintTxt), contentW))
+		} else if names := v.sshConfigAliasNames(); len(names) > 0 {
+			hintTxt := components.Truncate("SSH config aliases: "+strings.Join(names, ", ")+"  (type name + Tab)", contentW)
+			b1Lines = append(b1Lines, padMantle(lipgloss.NewStyle().Foreground(theme.Overlay1).Background(theme.Mantle).Render(hintTxt), contentW))
+		}
+	}
+	blocks = append(blocks, formBlock{fields: []int{hfName}, lines: b1Lines})
 
 	// Row 2: Host / IP (72%) + Port (28%)
 	const colGap = 2
@@ -2003,20 +2180,19 @@ func (v *HostsView) renderHostModal(fullW, fullH int) string {
 	renderOSInner := func(boxW int) string {
 		innerW := maxInt(2, boxW-4)
 		if innerW < 5 {
-			return lipgloss.NewStyle().Foreground(osOpt.Color).Background(theme.Base).Bold(true).Render(osOpt.Icon)
+			return lipgloss.NewStyle().Foreground(osOpt.Color).Background(theme.Base).Bold(true).Render(components.Truncate(osOpt.Label, innerW))
 		}
-		la := lipgloss.NewStyle().Foreground(arrowFg).Background(theme.Base).Bold(true).Render("◀")
-		ra := lipgloss.NewStyle().Foreground(arrowFg).Background(theme.Base).Bold(true).Render("▶")
+		// Use guaranteed 1-cell chevrons and plain text label inside the strict bordered
+		// modal box so Nerd Font / ambiguous-width glyphs never push the right border out.
+		la := lipgloss.NewStyle().Foreground(arrowFg).Background(theme.Base).Bold(true).Render("‹")
+		ra := lipgloss.NewStyle().Foreground(arrowFg).Background(theme.Base).Bold(true).Render("›")
 		midW := maxInt(1, innerW-2)
-		osIcon := lipgloss.NewStyle().Foreground(osOpt.Color).Background(theme.Base).Bold(true).Render(osOpt.Icon)
-		lblAvail := maxInt(1, midW-lipgloss.Width(osIcon)-1)
-		osLbl := lipgloss.NewStyle().Foreground(theme.Text).Background(theme.Base).Bold(focusedField == hfOS).
-			Render(components.Truncate(osOpt.Label, lblAvail))
-		mid := osIcon + theme.SpaceBg(theme.Base, 1) + osLbl
-		mw := lipgloss.Width(mid)
+		osLbl := lipgloss.NewStyle().Foreground(osOpt.Color).Background(theme.Base).Bold(focusedField == hfOS).
+			Render(components.Truncate(osOpt.Label, midW))
+		mw := lipgloss.Width(osLbl)
 		lPad := maxInt(0, (midW-mw)/2)
 		rPad := maxInt(0, midW-mw-lPad)
-		return la + theme.SpaceBg(theme.Base, lPad) + mid + theme.SpaceBg(theme.Base, rPad) + ra
+		return la + theme.SpaceBg(theme.Base, lPad) + osLbl + theme.SpaceBg(theme.Base, rPad) + ra
 	}
 
 	if contentW >= 24 {
@@ -2082,16 +2258,20 @@ func (v *HostsView) renderHostModal(fullW, fullH int) string {
 		if v.editingID > 0 && len(v.existingInlineSecret) > 0 {
 			pwLabel = "Password (leave blank to keep saved)"
 		}
-		toggleTxt := "󰈈 Ctrl+R Show"
+		toggleAction := "Show"
 		if v.showPassword {
-			toggleTxt = "󰈉 Ctrl+R Hide"
+			toggleAction = "Hide"
 		}
-		pwHint := lipgloss.NewStyle().Foreground(theme.Blue).Background(theme.Mantle).Render("  [" + toggleTxt + "]")
+		pwHint := lipgloss.NewStyle().Foreground(theme.Overlay1).Background(theme.Mantle).Render("Ctrl+R") +
+			lipgloss.NewStyle().Foreground(theme.Surface1).Background(theme.Mantle).Render(" · ") +
+			lipgloss.NewStyle().Foreground(theme.Blue).Background(theme.Mantle).Bold(v.showPassword).Render(toggleAction)
 		pwLblStyle := lipgloss.NewStyle().Foreground(theme.Subtext0).Background(theme.Mantle)
 		if focusedField == hfAuthDetail {
 			pwLblStyle = lipgloss.NewStyle().Foreground(theme.Blue).Background(theme.Mantle).Bold(true)
 		}
-		block4Lines = append(block4Lines, padMantle(pwLblStyle.Render(pwLabel)+pwHint, contentW))
+		pwLeft := pwLblStyle.Render(pwLabel)
+		pwGap := maxInt(2, contentW-lipgloss.Width(pwLeft)-lipgloss.Width(pwHint))
+		block4Lines = append(block4Lines, padMantle(pwLeft+theme.SpaceBg(theme.Mantle, pwGap)+pwHint, contentW))
 		block4Lines = append(block4Lines, strings.Split(RenderRoundedInputBox(&v.inPassword, contentW, focusedField == hfAuthDetail, theme.Base, theme.Mantle), "\n")...)
 		if v.showPassword && v.editingID > 0 && len(v.existingInlineSecret) > 0 && v.inPassword.Value() == "" && v.savedPwPreview != "" {
 			savedLine := lipgloss.NewStyle().Foreground(theme.Yellow).Background(theme.Mantle).Render("Saved: ") +
@@ -2111,8 +2291,8 @@ func (v *HostsView) renderHostModal(fullW, fullH int) string {
 			if focusedField == hfAuthDetail {
 				kcArrowFg = theme.Blue
 			}
-			la := lipgloss.NewStyle().Foreground(kcArrowFg).Background(theme.Base).Bold(true).Render("◀")
-			ra := lipgloss.NewStyle().Foreground(kcArrowFg).Background(theme.Base).Bold(true).Render("▶")
+			la := lipgloss.NewStyle().Foreground(kcArrowFg).Background(theme.Base).Bold(true).Render("‹")
+			ra := lipgloss.NewStyle().Foreground(kcArrowFg).Background(theme.Base).Bold(true).Render("›")
 			kcMidW := maxInt(1, kcInnerW-2)
 			kcText := components.Truncate(fmt.Sprintf("%s (%s)", k.Name, k.Type), kcMidW)
 			kcStyled := lipgloss.NewStyle().Foreground(theme.Text).Background(theme.Base).Bold(focusedField == hfAuthDetail).Render(kcText)
@@ -2197,8 +2377,8 @@ func (v *HostsView) renderHostModal(fullW, fullH int) string {
 		saveText = "Save Host"
 		btnPadX = 1
 	}
-	cancelBtn := lipgloss.NewStyle().Foreground(theme.Text).Background(theme.Surface0).Padding(0, btnPadX).Render(cancelText)
-	saveBtn := lipgloss.NewStyle().Foreground(theme.Crust).Background(theme.Blue).Bold(true).Padding(0, btnPadX).Render(saveText)
+	cancelBtn := theme.ButtonInactive.Background(theme.Surface0).Foreground(theme.Text).Padding(0, btnPadX).Render(cancelText)
+	saveBtn := theme.ButtonActive.Padding(0, btnPadX).Render(saveText)
 	btnPair := cancelBtn + theme.SpaceBg(theme.Mantle, 2) + saveBtn
 	if lipgloss.Width(btnPair) > contentW {
 		btnPair = components.Truncate(cancelBtn+theme.SpaceBg(theme.Mantle, 1)+saveBtn, contentW)
@@ -2220,13 +2400,16 @@ func (v *HostsView) renderHostModal(fullW, fullH int) string {
 	hRPad := maxInt(0, contentW-hw-hLPad)
 	hintLine := theme.SpaceBg(theme.Mantle, hLPad) + hintStyled + theme.SpaceBg(theme.Mantle, hRPad)
 
-	divLine := lipgloss.NewStyle().Foreground(theme.Surface0).Background(theme.Mantle).Render(strings.Repeat("─", contentW))
+	divLine := lipgloss.NewStyle().Foreground(theme.Surface1).Background(theme.Mantle).Render(strings.Repeat("─", contentW))
 
 	var chromeH int
 	var footerLines []string
-	if fullH >= 16 {
-		footerLines = []string{blankMantle, divLine, btnLine, hintLine}
-		chromeH = 2 + padY*2 + 2 + len(footerLines) // border(2) + padY(2) + title+blank(2) + footer(4) = 10
+	if fullH >= 22 {
+		footerLines = []string{blankMantle, divLine, blankMantle, btnLine, blankMantle, hintLine}
+		chromeH = 2 + padY*2 + 2 + len(footerLines)
+	} else if fullH >= 16 {
+		footerLines = []string{blankMantle, divLine, btnLine, blankMantle, hintLine}
+		chromeH = 2 + padY*2 + 2 + len(footerLines)
 	} else {
 		footerLines = []string{btnLine, hintLine}
 		chromeH = 2 + padY*2 + 1 + len(footerLines)

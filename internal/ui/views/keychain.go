@@ -870,13 +870,13 @@ func (v *KeychainView) ViewInspector(w, h int) string {
 		if v.revealInspectorPw && v.revealInspectorFor == it.ID && v.vault != nil {
 			if dec, err := v.vault.Decrypt(it.SecretEnc); err == nil {
 				secStatus = theme.InspectorValue.Bold(true).Render(dec) +
-					theme.InspectorMuted.Render("  [p] Hide")
+					theme.InspectorMuted.Render("   p · Hide")
 			} else {
 				secStatus = theme.StatusError.Background(theme.Mantle).Render("Decrypt error")
 			}
 		} else {
 			secStatus = theme.StatusActive.Background(theme.Mantle).Render("••••••••") +
-				theme.InspectorMuted.Render("  [p] Show")
+				theme.InspectorMuted.Render("   p · Show")
 		}
 	}
 
@@ -930,13 +930,13 @@ func (v *KeychainView) ViewModal(fullW, fullH int) string {
 			v.renderGenRow(gfAlgo, "Algorithm", theme.ActionPill.Render(algoLabel)),
 			v.renderGenRow(gfFilename, "Filename*", RenderCleanTextInput(&v.inGenFilename, inW, theme.Base)),
 			v.renderGenRow(gfPassphrase, "Passphrase", RenderCleanTextInput(&v.inGenPass, inW, theme.Base)),
-			theme.InputHint.Render("Toggle passphrase visibility: Ctrl+R"),
+			theme.InputHint.Render("Toggle visibility: Ctrl+R · Show / Hide"),
 			theme.InputHint.Render("Saved to: " + filepath.Join(v.sshDir, strings.TrimSpace(v.inGenFilename.Value()))),
 		}
 		if v.genErr != "" {
 			rows = append(rows, "", theme.StatusError.Render("✖ "+v.genErr))
 		}
-		footer := theme.InputHint.Render("[Tab/↑↓] Field  [Ctrl+R] Show/Hide  [←/→] Algo  [Enter] Gen  [Esc] Cancel")
+		footer := theme.InputHint.Render("Tab/↑↓ Field  •  Ctrl+R Show/Hide  •  ←/→ Algo  •  Enter Gen  •  Esc Cancel")
 		return components.RenderModal(fullW, fullH, "Generate New SSH Key", strings.Join(rows, "\n"), footer, 66)
 	}
 	if !v.modalOpen {
@@ -977,12 +977,14 @@ func (v *KeychainView) ViewModal(fullW, fullH int) string {
 			if v.itemType == db.KeychainSSHKey {
 				label = "Passphrase"
 			}
-			toggle := " [Show]"
+			toggleAction := "Show"
 			if v.showSecret {
-				toggle = " [Hide]"
+				toggleAction = "Hide"
 			}
-			rows = append(rows, lbl(label)+RenderCleanTextInput(&v.inSecret, maxInt(8, inW-lipgloss.Width(toggle)), theme.Base)+
-				lipgloss.NewStyle().Foreground(theme.Blue).Background(theme.Base).Render(toggle))
+			toggleStr := lipgloss.NewStyle().Foreground(theme.Overlay1).Background(theme.Base).Render("  Ctrl+R") +
+				lipgloss.NewStyle().Foreground(theme.Surface1).Background(theme.Base).Render(" · ") +
+				lipgloss.NewStyle().Foreground(theme.Blue).Background(theme.Base).Render(toggleAction)
+			rows = append(rows, lbl(label)+RenderCleanTextInput(&v.inSecret, maxInt(8, inW-lipgloss.Width(toggleStr)), theme.Base)+toggleStr)
 			if v.showSecret && v.editingID > 0 && len(v.existingSecret) > 0 && v.inSecret.Value() == "" && v.savedPwPreview != "" {
 				rows = append(rows, lbl("Saved")+lipgloss.NewStyle().Foreground(theme.Yellow).Background(theme.Base).Bold(true).Render(v.savedPwPreview))
 			}
@@ -991,7 +993,7 @@ func (v *KeychainView) ViewModal(fullW, fullH int) string {
 	if v.formErr != "" {
 		rows = append(rows, "", theme.StatusError.Render("✖ "+v.formErr))
 	}
-	footer := theme.InputHint.Render("[Tab/↑↓] Field  [Ctrl+R] Show/Hide  [←/→] Type  [Enter] Save  [Esc] Cancel")
+	footer := theme.InputHint.Render("Tab/↑↓ Field  •  Ctrl+R Show/Hide  •  ←/→ Type  •  Enter Save  •  Esc Cancel")
 	return components.RenderModal(fullW, fullH, title, strings.Join(rows, "\n"), footer, 64)
 }
 

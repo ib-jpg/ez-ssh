@@ -5,6 +5,17 @@ All notable changes to `ez-ssh` will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.1] - 2026-12-20
+
+### Fixed
+- Fix `New SSH Host` modal right border alignment caused by ambiguous-width `◀`/`▶` and Nerd Font icon inside the `OS Icon` selector (now uses strict 1-cell `‹`/`›` and crisp colorized label).
+- Improve modal divider contrast (`Surface1`), brighten `Catppuccin Mocha` border tokens so rounded lines stay crisp and readable, and add balanced breathing room between `Cancel` / `Save Host` buttons and navigation hints.
+- Redesign `Ctrl+R` password visibility toggle into clean right-aligned bracket-free `Ctrl+R · Show` / `Ctrl+R · Hide` styling across Host modal, Keychain modal/inspector, Host Details, and Auth Failed card.
+- Wrap Host Details empty message cleanly without awkward truncation and cap sidebar winter widget height on tall windows.
+
+### Added
+- Seamless `~/.ssh/config` one-call alias support: connect directly by typing an alias (e.g. `server`) in Search bar or Quick Terminal (`t`), click detected alias rows in empty Hosts view, or auto-fill `New SSH Host` modal via `Tab` / `Ctrl+O`.
+
 ## [1.1.0] - 2026-12-20
 
 ### Added

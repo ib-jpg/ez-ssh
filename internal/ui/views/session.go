@@ -980,11 +980,13 @@ func (s *SessionTab) renderAuthFailedCard(w, h int) string {
 
 	passBox := RenderRoundedInputBox(&s.passInput, innerW, s.authFocus == 0, theme.Mantle, theme.Base)
 
-	pwToggleLabel := "[󰈈 Show (Ctrl+R)]"
+	pwToggleAction := "Show"
 	if s.showPass {
-		pwToggleLabel = "[󰈉 Hide (Ctrl+R)]"
+		pwToggleAction = "Hide"
 	}
-	pwToggle := lipgloss.NewStyle().Foreground(theme.Blue).Background(theme.Base).Bold(true).Render(pwToggleLabel)
+	pwToggle := lipgloss.NewStyle().Foreground(theme.Overlay1).Background(theme.Base).Render("Ctrl+R") +
+		lipgloss.NewStyle().Foreground(theme.Surface1).Background(theme.Base).Render(" · ") +
+		lipgloss.NewStyle().Foreground(theme.Blue).Background(theme.Base).Bold(true).Render(pwToggleAction)
 
 	check := "[ ] Update saved password in vault"
 	if s.saveVault {
@@ -1006,7 +1008,9 @@ func (s *SessionTab) renderAuthFailedCard(w, h int) string {
 	}
 	lines = append(lines, "")
 	passLabelIdx := len(lines)
-	lines = append(lines, theme.InspectorLabel.Background(theme.Base).Render("Password: ")+pwToggle)
+	pwLblLeft := theme.InspectorLabel.Background(theme.Base).Render("Password")
+	pwLblGap := maxInt(1, innerW-lipgloss.Width(pwLblLeft)-lipgloss.Width(pwToggle))
+	lines = append(lines, pwLblLeft+theme.SpaceBg(theme.Base, pwLblGap)+pwToggle)
 	lines = append(lines, strings.Split(passBox, "\n")...)
 	checkLineIdx := len(lines)
 	lines = append(lines, checkLine)
@@ -1038,7 +1042,7 @@ func (s *SessionTab) renderAuthFailedCard(w, h int) string {
 	contentX := boxX0 + 3
 	contentY := boxY0 + 2
 
-	toggleLblX := contentX + lipgloss.Width("Password: ")
+	toggleLblX := contentX + lipgloss.Width(pwLblLeft) + pwLblGap
 	s.hitRects = append(s.hitRects,
 		rect{
 			id: sessBtnTogglePass,
