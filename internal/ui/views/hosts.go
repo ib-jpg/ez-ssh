@@ -2131,7 +2131,7 @@ func (v *HostsView) renderHostModal(fullW, fullH int) string {
 		fieldLbl(hfName, "Name *", contentW),
 	}
 	b1Lines = append(b1Lines, strings.Split(RenderRoundedInputBox(&v.inName, contentW, focusedField == hfName, theme.Base, theme.Mantle), "\n")...)
-	if v.editingID == 0 && len(v.sshConfigHosts) > 0 && fullH >= 28 {
+	if v.editingID == 0 && len(v.sshConfigHosts) > 0 && fullH >= 38 {
 		if ih, matched := v.findSSHConfigAlias(v.inName.Value()); matched {
 			hintTxt := components.Truncate(fmt.Sprintf("Matched ~/.ssh/config: %s@%s  •  Tab or Ctrl+O to auto-fill", ih.Username, ih.Hostname), contentW)
 			b1Lines = append(b1Lines, padMantle(lipgloss.NewStyle().Foreground(theme.Green).Background(theme.Mantle).Render(hintTxt), contentW))
@@ -2404,11 +2404,14 @@ func (v *HostsView) renderHostModal(fullW, fullH int) string {
 
 	var chromeH int
 	var footerLines []string
-	if fullH >= 22 {
+	if fullH >= 38 {
 		footerLines = []string{blankMantle, divLine, blankMantle, btnLine, blankMantle, hintLine}
 		chromeH = 2 + padY*2 + 2 + len(footerLines)
-	} else if fullH >= 16 {
+	} else if fullH >= 20 {
 		footerLines = []string{blankMantle, divLine, btnLine, blankMantle, hintLine}
+		chromeH = 2 + padY*2 + 2 + len(footerLines)
+	} else if fullH >= 16 {
+		footerLines = []string{blankMantle, divLine, btnLine, hintLine}
 		chromeH = 2 + padY*2 + 2 + len(footerLines)
 	} else {
 		footerLines = []string{btnLine, hintLine}
