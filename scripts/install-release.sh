@@ -97,8 +97,10 @@ fi
 
 mkdir -p "$INSTALL_DIR"
 TARGET="${INSTALL_DIR}/ez-ssh"
-cp "${TMP_DIR}/ez-ssh" "$TARGET"
-chmod 0755 "$TARGET"
+TMP_BIN="${INSTALL_DIR}/.ez-ssh.tmp.$$"
+cp "${TMP_DIR}/ez-ssh" "$TMP_BIN"
+chmod 0755 "$TMP_BIN"
+mv -f "$TMP_BIN" "$TARGET"
 
 echo "Installed ez-ssh v${VER} to ${TARGET}"
 case ":${PATH}:" in

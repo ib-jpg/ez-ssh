@@ -610,7 +610,7 @@ func RenderRoundedInputBox(ti *textinput.Model, outerW int, focused bool, inputB
 	innerW := maxInt(2, outerW-4) // border (2) + horizontal padding (2)
 	line := RenderCleanTextInput(ti, innerW, inputBg)
 
-	borderFg := theme.Surface0
+	borderFg := theme.Surface1
 	if focused {
 		borderFg = theme.Blue
 	}
@@ -638,7 +638,7 @@ func RenderRoundedValueBox(inner string, outerW int, focused bool, inputBg, pare
 		clamped += theme.SpaceBg(inputBg, pad)
 	}
 
-	borderFg := theme.Surface0
+	borderFg := theme.Surface1
 	if focused {
 		borderFg = theme.Blue
 	}

@@ -1327,7 +1327,7 @@ func (m *AppModel) renderSidebar(outerW, outerH int) string {
 	winterOuterH := 0
 	if showWinter {
 		navOuterH = 12 // brand(1) + sep(1) + 6 tabs(6) + spacer(1) + hint(1) + border(2)
-		winterOuterH = minInt(outerH-navOuterH, 13)
+		winterOuterH = outerH - navOuterH
 	}
 
 	innerW := maxInt(6, colW-2)

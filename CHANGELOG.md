@@ -5,6 +5,14 @@ All notable changes to `ez-ssh` will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.2] - 2026-12-20
+
+### Changed
+- Restore full-height sidebar winter/snowman widget down to the bottom of the screen.
+- Remove `Detected in ~/.ssh/config` rows and hints from empty Hosts view, Quick Terminal modal, and New SSH Host modal (Quick Terminal and `Import ~/.ssh/config` remain available; typing an alias still connects silently on `Enter`).
+- Unify all borders, panel dividers, and unfocused input borders to crisp `Surface1` contrast for clean continuous lines across all views and modals.
+- Use atomic replacement (`mv -f`) in `scripts/install-release.sh` so upgrading while `ez-ssh` is running never hits `Text file busy`.
+
 ## [1.1.1] - 2026-12-20
 
 ### Fixed

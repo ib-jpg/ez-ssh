@@ -458,11 +458,11 @@ func RebuildStyles() {
 		Foreground(Text)
 
 	DividerStyle = lipgloss.NewStyle().
-		Foreground(Surface0).
+		Foreground(Surface1).
 		Background(Mantle)
 
 	CanvasDividerStyle = lipgloss.NewStyle().
-		Foreground(Surface0).
+		Foreground(Surface1).
 		Background(Crust)
 
 	BrandStyle = lipgloss.NewStyle().
@@ -482,19 +482,19 @@ func RebuildStyles() {
 
 	BorderInactive = lipgloss.NewStyle().
 		Border(lipgloss.RoundedBorder()).
-		BorderForeground(Surface0).
+		BorderForeground(Surface1).
 		BorderBackground(Crust).
 		Background(Mantle)
 
 	NavBoxStyle = lipgloss.NewStyle().
 		Border(lipgloss.RoundedBorder()).
-		BorderForeground(Surface0).
+		BorderForeground(Surface1).
 		BorderBackground(Mantle).
 		Background(Base)
 
 	WinterBoxStyle = lipgloss.NewStyle().
 		Border(lipgloss.RoundedBorder()).
-		BorderForeground(Surface0).
+		BorderForeground(Surface1).
 		BorderBackground(Mantle).
 		Background(Base)
 
@@ -578,7 +578,7 @@ func RebuildStyles() {
 
 	SearchBarBlurred = lipgloss.NewStyle().
 		Border(lipgloss.RoundedBorder()).
-		BorderForeground(Surface0).
+		BorderForeground(Surface1).
 		BorderBackground(Crust).
 		Background(Base).
 		Foreground(Text).
@@ -630,7 +630,7 @@ func RebuildStyles() {
 
 	MiniCard = lipgloss.NewStyle().
 		Border(lipgloss.RoundedBorder()).
-		BorderForeground(Surface0).
+		BorderForeground(Surface1).
 		BorderBackground(Mantle).
 		Background(Base).
 		Foreground(Text).
@@ -742,7 +742,7 @@ func RebuildStyles() {
 
 	CardNormal = lipgloss.NewStyle().
 		Border(lipgloss.RoundedBorder()).
-		BorderForeground(Surface0).
+		BorderForeground(Surface1).
 		BorderBackground(Crust).
 		Background(Base).
 		Foreground(Text).

@@ -14,7 +14,7 @@ import (
 	"github.com/ib-jpg/ez-ssh/internal/ui"
 )
 
-var version = "1.1.1"
+var version = "1.1.2"
 
 func main() {
 	if len(os.Args) >= 2 && os.Args[1] == "--internal-askpass" {

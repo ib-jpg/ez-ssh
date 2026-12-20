@@ -109,7 +109,6 @@ type HostsView struct {
 	searchConnectRect rect
 	toolbarRects      []rect
 	cardRects         []rect
-	sshCfgRects       []rect
 	actionRects       []rect
 
 	// Floating context dropdown menu
@@ -156,8 +155,8 @@ type HostsView struct {
 
 // NewHostsView constructs a HostsView backed by store and vault.
 func NewHostsView(store *db.Store, vault *crypto.Vault, sshConfigPath string) *HostsView {
-	si := NewStyledInput("Find host, ~/.ssh/config alias, or user@host...", 96)
-	qt := NewStyledInput("alias or user@hostname[:port]", 128)
+	si := NewStyledInput("Find a host or type user@hostname...", 96)
+	qt := NewStyledInput("user@hostname[:port]", 128)
 
 	v := &HostsView{
 		store:          store,
@@ -504,15 +503,6 @@ func (v *HostsView) HandleMouse(innerX, innerY int, button tea.MouseButton, doub
 		}
 	}
 
-	// Clickable detected ~/.ssh/config alias rows (shown when vault host list is empty)
-	for _, r := range v.sshCfgRects {
-		if r.contains(innerX, innerY) && r.id >= 0 && r.id < len(v.sshConfigHosts) {
-			ih := v.sshConfigHosts[r.id]
-			host, kc := v.buildHostFromSSHConfig(ih)
-			return func() tea.Msg { return OpenSessionMsg{Host: host, Keychain: kc} }
-		}
-	}
-
 	// Card hits
 	for _, r := range v.cardRects {
 		if r.contains(innerX, innerY) {
@@ -781,17 +771,6 @@ func (v *HostsView) applySSHConfigToModal(ih ssh.ImportedHost) {
 		}
 	}
 	v.authMode = hostAuthAgent
-}
-
-func (v *HostsView) sshConfigAliasNames() []string {
-	if len(v.sshConfigHosts) == 0 {
-		return nil
-	}
-	names := make([]string, 0, len(v.sshConfigHosts))
-	for _, ih := range v.sshConfigHosts {
-		names = append(names, ih.Name)
-	}
-	return names
 }
 
 func (v *HostsView) connectSelected() tea.Cmd {
@@ -1395,7 +1374,6 @@ func (v *HostsView) saveModal() tea.Cmd {
 // + 1px divider + Layer 1 Mantle Right Host Details Panel + Floating Context Dropdown.
 func (v *HostsView) ViewMain(w, h int) string {
 	v.cardRects = v.cardRects[:0]
-	v.sshCfgRects = v.sshCfgRects[:0]
 	v.actionRects = v.actionRects[:0]
 	v.toolbarRects = v.toolbarRects[:0]
 	v.menuItemRects = v.menuItemRects[:0]
@@ -1501,8 +1479,6 @@ func (v *HostsView) renderFullSearchBar(innerW int) string {
 	connectLabel := "Connect"
 	if _, isAdHoc := parseAdHocTarget(v.searchQuery); isAdHoc {
 		connectLabel = "Connect SSH"
-	} else if _, isAlias := v.findSSHConfigAlias(v.searchQuery); isAlias {
-		connectLabel = "Connect Alias"
 	}
 	connectPill := theme.ActionBarPrimaryPill.Render(connectLabel)
 	pillW := lipgloss.Width(connectPill)
@@ -1517,7 +1493,7 @@ func (v *HostsView) renderFullSearchBar(innerW int) string {
 		qText := components.Truncate(v.searchQuery, inputAvail)
 		leftPart = icon + lipgloss.NewStyle().Foreground(theme.Text).Background(theme.Base).Render(qText)
 	} else {
-		ph := components.Truncate("Find host, ~/.ssh/config alias, or user@host...", inputAvail)
+		ph := components.Truncate("Find a host or type user@hostname...", inputAvail)
 		leftPart = icon + lipgloss.NewStyle().Foreground(theme.Overlay1).Background(theme.Base).Render(ph)
 	}
 
@@ -1594,60 +1570,19 @@ func (v *HostsView) renderActionToolbar(innerW int) string {
 func (v *HostsView) renderCardGrid(gridW, gridH int) string {
 	if len(v.filtered) == 0 {
 		v.gridCols = 1
-		rows := make([]string, gridH)
-		for i := 0; i < gridH; i++ {
-			rows[i] = theme.SpaceBg(theme.Crust, gridW)
-		}
-		emptyMsg := "No hosts yet. Click + New Host, press n to add, or I to import ~/.ssh/config."
+		emptyMsg := "No hosts yet. Click [+ New Host] or press [n] to add, or [I] to import ~/.ssh/config."
 		if strings.TrimSpace(v.searchQuery) != "" || v.searching {
-			emptyMsg = "No saved hosts match. Press Enter on a ~/.ssh/config alias or user@host to connect."
+			emptyMsg = "No hosts match your search. Press [Enter] on user@host to quick-connect."
 		}
 		line := lipgloss.NewStyle().Foreground(theme.Overlay1).Background(theme.Crust).Render(
 			components.Truncate(emptyMsg, maxInt(4, gridW)),
 		)
+		rows := make([]string, gridH)
 		if gridH > 0 {
 			rows[0] = line + theme.SpaceBg(theme.Crust, maxInt(0, gridW-lipgloss.Width(line)))
 		}
-		// Offer one-click connect rows for aliases already defined in ~/.ssh/config.
-		if len(v.sshConfigHosts) > 0 && gridH >= 4 && strings.TrimSpace(v.searchQuery) == "" {
-			hdr := lipgloss.NewStyle().Foreground(theme.Blue).Background(theme.Crust).Bold(true).Render(
-				fmt.Sprintf("Detected in ~/.ssh/config (%d)", len(v.sshConfigHosts)),
-			) + lipgloss.NewStyle().Foreground(theme.Overlay1).Background(theme.Crust).Render("   click an alias to connect directly")
-			hdr = components.Truncate(hdr, maxInt(4, gridW))
-			rows[2] = hdr + theme.SpaceBg(theme.Crust, maxInt(0, gridW-lipgloss.Width(hdr)))
-			curRow := 3
-			for idx, ih := range v.sshConfigHosts {
-				if curRow >= gridH {
-					break
-				}
-				authHint := "agent"
-				if ih.IdentityFile != "" {
-					authHint = "key"
-				}
-				portSuffix := ""
-				if ih.Port > 0 && ih.Port != 22 {
-					portSuffix = fmt.Sprintf(":%d", ih.Port)
-				}
-				aliasTxt := lipgloss.NewStyle().Foreground(theme.Text).Background(theme.Base).Bold(true).Render(" " + ih.Name)
-				targetTxt := lipgloss.NewStyle().Foreground(theme.Subtext0).Background(theme.Base).Render(
-					fmt.Sprintf("   %s@%s%s", ih.Username, ih.Hostname, portSuffix),
-				)
-				authTxt := lipgloss.NewStyle().Foreground(theme.Green).Background(theme.Base).Render("   " + authHint + " ")
-				rowW := minInt(maxInt(28, gridW-2), 62)
-				content := components.Truncate(aliasTxt+targetTxt+authTxt, rowW)
-				if cw := lipgloss.Width(content); cw < rowW {
-					content += theme.SpaceBg(theme.Base, rowW-cw)
-				}
-				rows[curRow] = content + theme.SpaceBg(theme.Crust, maxInt(0, gridW-lipgloss.Width(content)))
-				v.sshCfgRects = append(v.sshCfgRects, rect{
-					id: idx,
-					x0: 1,
-					y0: 6 + curRow,
-					x1: 1 + rowW,
-					y1: 6 + curRow + 1,
-				})
-				curRow++
-			}
+		for i := 1; i < gridH; i++ {
+			rows[i] = theme.SpaceBg(theme.Crust, gridW)
 		}
 		return strings.Join(rows, "\n")
 	}
@@ -2038,13 +1973,8 @@ func (v *HostsView) ViewModal(fullW, fullH int) string {
 	if v.quickTermOpen {
 		w := minInt(48, maxInt(20, fullW-14))
 		inputRow := RenderRoundedInputBox(&v.quickTermInput, w, true, theme.Mantle, theme.Base)
-		body := lipgloss.NewStyle().Foreground(theme.Subtext0).Background(theme.Base).Render("Enter ~/.ssh/config alias or user@host[:port]:") +
+		body := lipgloss.NewStyle().Foreground(theme.Subtext0).Background(theme.Base).Render("Enter ad-hoc SSH destination (user@host[:port]):") +
 			"\n\n" + inputRow
-		if names := v.sshConfigAliasNames(); len(names) > 0 {
-			aliasList := components.Truncate(strings.Join(names, ", "), maxInt(12, w-12))
-			body += "\n\n" + lipgloss.NewStyle().Foreground(theme.Overlay1).Background(theme.Base).Render("Detected: ") +
-				lipgloss.NewStyle().Foreground(theme.Blue).Background(theme.Base).Render(aliasList)
-		}
 		if v.quickTermErr != "" {
 			body += "\n\n" + lipgloss.NewStyle().Foreground(theme.Red).Background(theme.Base).Render("✖ "+v.quickTermErr)
 		}
@@ -2126,21 +2056,10 @@ func (v *HostsView) renderHostModal(fullW, fullH int) string {
 	}
 	var blocks []formBlock
 
-	// Row 1: Name (full width) + optional ~/.ssh/config alias hint
-	b1Lines := []string{
-		fieldLbl(hfName, "Name *", contentW),
-	}
-	b1Lines = append(b1Lines, strings.Split(RenderRoundedInputBox(&v.inName, contentW, focusedField == hfName, theme.Base, theme.Mantle), "\n")...)
-	if v.editingID == 0 && len(v.sshConfigHosts) > 0 && fullH >= 38 {
-		if ih, matched := v.findSSHConfigAlias(v.inName.Value()); matched {
-			hintTxt := components.Truncate(fmt.Sprintf("Matched ~/.ssh/config: %s@%s  •  Tab or Ctrl+O to auto-fill", ih.Username, ih.Hostname), contentW)
-			b1Lines = append(b1Lines, padMantle(lipgloss.NewStyle().Foreground(theme.Green).Background(theme.Mantle).Render(hintTxt), contentW))
-		} else if names := v.sshConfigAliasNames(); len(names) > 0 {
-			hintTxt := components.Truncate("SSH config aliases: "+strings.Join(names, ", ")+"  (type name + Tab)", contentW)
-			b1Lines = append(b1Lines, padMantle(lipgloss.NewStyle().Foreground(theme.Overlay1).Background(theme.Mantle).Render(hintTxt), contentW))
-		}
-	}
-	blocks = append(blocks, formBlock{fields: []int{hfName}, lines: b1Lines})
+	// Row 1: Name (full width)
+	b1 := fieldLbl(hfName, "Name *", contentW) + "\n" +
+		RenderRoundedInputBox(&v.inName, contentW, focusedField == hfName, theme.Base, theme.Mantle)
+	blocks = append(blocks, formBlock{fields: []int{hfName}, lines: strings.Split(b1, "\n")})
 
 	// Row 2: Host / IP (72%) + Port (28%)
 	const colGap = 2
