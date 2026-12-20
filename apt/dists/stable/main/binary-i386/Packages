@@ -52,3 +52,21 @@ Description: Local, zero-cloud SSH & SFTP Manager TUI.
  Manages hosts, encrypted keychain credentials, SSH keypairs,
  port forwarding tunnels, snippets, known_hosts, logs, and SFTP.
 
+Package: ez-ssh
+Version: 1.1.2
+Architecture: i386
+Maintainer: Ibrahim Irsyad <ibrairsyd0406@gmail.com>
+Installed-Size: 3893
+Recommends: openssh-client
+Filename: pool/main/ez-ssh_1.1.2_i386.deb
+Size: 3984814
+MD5sum: 4eac12751641fb43ae3aefb582b0236d
+SHA1: 32e6980ec0d3302a81c32794be56d29e248d7c38
+SHA256: b078774a20da0fda185b53246ad20d031a2159962d88696a53388fdc3a1afba5
+Section: net
+Priority: optional
+Homepage: https://github.com/ib-jpg/ez-ssh
+Description: Local, zero-cloud SSH & SFTP Manager TUI.
+ Manages hosts, encrypted keychain credentials, SSH keypairs,
+ port forwarding tunnels, snippets, known_hosts, logs, and SFTP.
+
