@@ -1,21 +1,14 @@
-ez-ssh (1.1.2-1) unstable; urgency=medium
-
-  * Restore full-height sidebar winter/snowman widget.
-  * Remove Detected in ~/.ssh/config UI rows and alias hint lines.
-  * Unify borders, dividers, and input boxes to crisp Surface1 contrast.
-  * Use atomic mv in install-release.sh to prevent Text file busy on upgrade.
-
- -- Ibrahim Irsyad <ibrairsyd0406@gmail.com>  Sun, 20 Dec 2026 18:25:00 +0700
-
 ez-ssh (1.1.1-1) unstable; urgency=medium
 
   * Fix modal right border overflow on OS Icon selector (use 1-cell chevrons).
-  * Brighten border/divider contrast and add clean footer spacing above hints.
+  * Unify borders, dividers, and input boxes to crisp Surface1 contrast.
   * Clean bracket-free Ctrl+R · Show/Hide password visibility styling.
-  * Add ~/.ssh/config one-call alias connect and modal auto-fill (Tab/Ctrl+O).
-  * Wrap Host Details empty state and balance sidebar winter widget height.
+  * Keep full-height sidebar winter/snowman widget and wrap empty Host Details.
+  * Remove Detected in ~/.ssh/config UI rows and alias hint lines.
+  * Fix terminal selection: stop single-click auto-copy and add Shift+Click range select.
+  * Use atomic mv in install-release.sh to prevent Text file busy on upgrade.
 
- -- Ibrahim Irsyad <ibrairsyd0406@gmail.com>  Sun, 20 Dec 2026 17:55:00 +0700
+ -- Ibrahim Irsyad <ibrairsyd0406@gmail.com>  Sun, 20 Dec 2026 18:40:00 +0700
 
 ez-ssh (1.1.0-1) unstable; urgency=medium
 

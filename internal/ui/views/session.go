@@ -108,6 +108,10 @@ type SessionTab struct {
 	scrollOffset int
 	sel          ssh.GlobalSelection
 	selDragging  bool
+	selMoved     bool
+	hasSelAnchor bool
+	selAnchorX   int
+	selAnchorL   int
 	selLastX     int
 	selLastY     int
 	selScrollDir int // -1 down, 0 none, +1 up
@@ -264,9 +268,7 @@ func (s *SessionTab) SetSize(w, h int) {
 		h = 4
 	}
 	if s.width != w || s.height != h {
-		s.sel = ssh.GlobalSelection{}
-		s.selDragging = false
-		s.selScrollDir = 0
+		s.clearSelection()
 	}
 	s.width = w
 	s.height = h
@@ -378,9 +380,7 @@ func (s *SessionTab) Update(msg tea.Msg) tea.Cmd {
 		s.term = m.Session
 		s.startedAt = time.Now().UTC()
 		s.scrollOffset = 0
-		s.sel = ssh.GlobalSelection{}
-		s.selDragging = false
-		s.selScrollDir = 0
+		s.clearSelection()
 		s.ApplyTheme()
 		s.term.Resize(s.width, s.height)
 
@@ -420,8 +420,7 @@ func (s *SessionTab) Update(msg tea.Msg) tea.Cmd {
 		s.lastDuration = time.Since(s.startedAt)
 		durSec := int(s.lastDuration.Seconds())
 		tPath := s.transcriptPath()
-		s.selDragging = false
-		s.selScrollDir = 0
+		s.clearSelection()
 		s.closeTerm()
 		s.State = StateDisconnected
 		status := db.LogStatusSuccess
@@ -436,7 +435,11 @@ func (s *SessionTab) Update(msg tea.Msg) tea.Cmd {
 			return nil
 		}
 		s.adjustScroll(s.selScrollDir * 2)
+		s.sel.Active = true
 		s.updateSelectionEnd(s.selLastX, s.selLastY)
+		if s.sel.AnchorL != s.sel.EndL || s.sel.AnchorX != s.sel.EndX {
+			s.selMoved = true
+		}
 		return s.nextSelScrollTick()
 
 	case tea.MouseMsg:
@@ -475,9 +478,7 @@ func (s *SessionTab) handleMouse(m tea.MouseMsg) tea.Cmd {
 		// so interactive UI works just like a local terminal. Holding Shift
 		// bypasses forwarding to force local text selection & copy.
 		if s.term.MouseMode() != 0 && !m.Shift {
-			s.sel = ssh.GlobalSelection{}
-			s.selDragging = false
-			s.selScrollDir = 0
+			s.clearSelection()
 			s.term.SendMouse(m)
 			return nil
 		}
@@ -498,16 +499,36 @@ func (s *SessionTab) handleMouse(m tea.MouseMsg) tea.Cmd {
 		switch {
 		case m.Action == tea.MouseActionPress && m.Button == tea.MouseButtonLeft:
 			sbLen := s.term.ScrollbackLen()
+			clampedX := clampInt(m.X, 0, maxInt(0, s.width-1))
 			clampedY := clampInt(m.Y, 0, maxInt(0, s.height-1))
 			gLine := sbLen - s.scrollOffset + clampedY
-			s.sel = ssh.GlobalSelection{
-				Active:  true,
-				AnchorX: clampInt(m.X, 0, maxInt(0, s.width-1)),
-				AnchorL: gLine,
-				EndX:    clampInt(m.X, 0, maxInt(0, s.width-1)),
-				EndL:    gLine,
+
+			if m.Shift && s.hasSelAnchor {
+				// Shift+Click extends from the previous click anchor (even across scrollback).
+				s.sel = ssh.GlobalSelection{
+					Active:  true,
+					AnchorX: s.selAnchorX,
+					AnchorL: s.selAnchorL,
+					EndX:    clampedX,
+					EndL:    gLine,
+				}
+				s.selDragging = true
+				s.selMoved = s.sel.AnchorL != s.sel.EndL || s.sel.AnchorX != s.sel.EndX
+			} else {
+				// Single click records an anchor without auto-copying or flashing highlight.
+				s.selAnchorX = clampedX
+				s.selAnchorL = gLine
+				s.hasSelAnchor = true
+				s.sel = ssh.GlobalSelection{
+					Active:  false,
+					AnchorX: clampedX,
+					AnchorL: gLine,
+					EndX:    clampedX,
+					EndL:    gLine,
+				}
+				s.selDragging = true
+				s.selMoved = false
 			}
-			s.selDragging = true
 			s.selLastX = m.X
 			s.selLastY = m.Y
 			s.selScrollDir = 0
@@ -516,7 +537,11 @@ func (s *SessionTab) handleMouse(m tea.MouseMsg) tea.Cmd {
 		case m.Action == tea.MouseActionMotion && m.Button == tea.MouseButtonLeft && s.selDragging:
 			s.selLastX = m.X
 			s.selLastY = m.Y
+			s.sel.Active = true
 			s.updateSelectionEnd(m.X, m.Y)
+			if s.sel.AnchorL != s.sel.EndL || s.sel.AnchorX != s.sel.EndX {
+				s.selMoved = true
+			}
 			prevDir := s.selScrollDir
 			switch {
 			case m.Y <= 0:
@@ -539,20 +564,37 @@ func (s *SessionTab) handleMouse(m tea.MouseMsg) tea.Cmd {
 			s.selDragging = false
 			s.selScrollDir = 0
 			s.selScrollGen++
+			if !s.selMoved {
+				// Plain click without dragging: keep anchor for a follow-up Shift+Click
+				// and never overwrite the clipboard with a single stray character.
+				s.sel = ssh.GlobalSelection{}
+				return nil
+			}
+			s.sel.Active = true
 			s.updateSelectionEnd(m.X, m.Y)
+			s.hasSelAnchor = false
+			s.selMoved = false
 			return s.copySelection()
 
 		case m.Button == tea.MouseButtonWheelUp:
 			s.adjustScroll(3)
 			if s.selDragging {
+				s.sel.Active = true
 				s.updateSelectionEnd(s.selLastX, s.selLastY)
+				if s.sel.AnchorL != s.sel.EndL || s.sel.AnchorX != s.sel.EndX {
+					s.selMoved = true
+				}
 			}
 			return nil
 
 		case m.Button == tea.MouseButtonWheelDown:
 			s.adjustScroll(-3)
 			if s.selDragging {
+				s.sel.Active = true
 				s.updateSelectionEnd(s.selLastX, s.selLastY)
+				if s.sel.AnchorL != s.sel.EndL || s.sel.AnchorX != s.sel.EndX {
+					s.selMoved = true
+				}
 			}
 			return nil
 		}
@@ -586,6 +628,15 @@ func (s *SessionTab) handleMouse(m tea.MouseMsg) tea.Cmd {
 		}
 	}
 	return nil
+}
+
+func (s *SessionTab) clearSelection() {
+	s.sel = ssh.GlobalSelection{}
+	s.selDragging = false
+	s.selMoved = false
+	s.hasSelAnchor = false
+	s.selScrollDir = 0
+	s.selScrollGen++
 }
 
 func (s *SessionTab) adjustScroll(delta int) {
@@ -739,9 +790,7 @@ func (s *SessionTab) handleKey(m tea.KeyMsg) tea.Cmd {
 			return nil
 		}
 		s.scrollOffset = 0
-		s.sel = ssh.GlobalSelection{}
-		s.selDragging = false
-		s.selScrollDir = 0
+		s.clearSelection()
 		s.term.WriteKey(m)
 		return nil
 	}
@@ -767,6 +816,10 @@ func (s *SessionTab) submitAuthRetry() tea.Cmd {
 
 func (s *SessionTab) copySelection() tea.Cmd {
 	if s.term == nil || !s.sel.Active {
+		return nil
+	}
+	if s.sel.AnchorL == s.sel.EndL && s.sel.AnchorX == s.sel.EndX {
+		s.sel = ssh.GlobalSelection{}
 		return nil
 	}
 	text := s.term.SelectedGlobalText(s.sel)

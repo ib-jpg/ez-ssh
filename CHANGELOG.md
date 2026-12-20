@@ -5,24 +5,16 @@ All notable changes to `ez-ssh` will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [1.1.2] - 2026-12-20
-
-### Changed
-- Restore full-height sidebar winter/snowman widget down to the bottom of the screen.
-- Remove `Detected in ~/.ssh/config` rows and hints from empty Hosts view, Quick Terminal modal, and New SSH Host modal (Quick Terminal and `Import ~/.ssh/config` remain available; typing an alias still connects silently on `Enter`).
-- Unify all borders, panel dividers, and unfocused input borders to crisp `Surface1` contrast for clean continuous lines across all views and modals.
-- Use atomic replacement (`mv -f`) in `scripts/install-release.sh` so upgrading while `ez-ssh` is running never hits `Text file busy`.
-
 ## [1.1.1] - 2026-12-20
 
 ### Fixed
 - Fix `New SSH Host` modal right border alignment caused by ambiguous-width `◀`/`▶` and Nerd Font icon inside the `OS Icon` selector (now uses strict 1-cell `‹`/`›` and crisp colorized label).
-- Improve modal divider contrast (`Surface1`), brighten `Catppuccin Mocha` border tokens so rounded lines stay crisp and readable, and add balanced breathing room between `Cancel` / `Save Host` buttons and navigation hints.
+- Unify all borders, panel dividers, and unfocused input borders to crisp `Surface1` contrast, and add balanced breathing room between `Cancel` / `Save Host` buttons and navigation hints.
 - Redesign `Ctrl+R` password visibility toggle into clean right-aligned bracket-free `Ctrl+R · Show` / `Ctrl+R · Hide` styling across Host modal, Keychain modal/inspector, Host Details, and Auth Failed card.
-- Wrap Host Details empty message cleanly without awkward truncation and cap sidebar winter widget height on tall windows.
-
-### Added
-- Seamless `~/.ssh/config` one-call alias support: connect directly by typing an alias (e.g. `server`) in Search bar or Quick Terminal (`t`), click detected alias rows in empty Hosts view, or auto-fill `New SSH Host` modal via `Tab` / `Ctrl+O`.
+- Wrap Host Details empty message cleanly without awkward truncation and keep sidebar winter/snowman widget full height down to the bottom.
+- Remove `Detected in ~/.ssh/config` UI rows and alias hint lines (Quick Terminal and `Import ~/.ssh/config` remain available; typing an alias still connects silently on `Enter`).
+- Fix terminal selection UX so a plain single click never auto-copies a stray character; support `Click` → scroll → `Shift+Click` range selection and drag-scrolling copy.
+- Use atomic replacement (`mv -f`) in `scripts/install-release.sh` so upgrading while `ez-ssh` is running never hits `Text file busy`.
 
 ## [1.1.0] - 2026-12-20
 
